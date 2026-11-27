@@ -1,0 +1,280 @@
+{
+  "requestId": "req_demo_plan_01",
+  "data": {
+    "outcome": "planned",
+    "result": {
+      "trip": {
+        "id": "trip_demo_01",
+        "version": 1,
+        "startDate": "2026-12-05",
+        "endDate": "2026-12-06",
+        "partySize": 2,
+        "origin": {
+          "placeId": "place_guilin_station",
+          "name": "桂林站",
+          "location": { "lng": 110.2894, "lat": 25.3298 }
+        },
+        "preferences": {
+          "interests": ["山水", "历史文化"],
+          "transportMode": "transit",
+          "pace": "relaxed"
+        },
+        "budget": {
+          "limitFen": 80000,
+          "includedCategories": ["admission", "local_transport", "food", "experience"],
+          "spentOutsidePlanFen": 0,
+          "remainingLimitFen": null,
+          "knownTotalFen": 12800,
+          "knownRemainingFen": null,
+          "hasUnknownCosts": true
+        },
+        "days": [
+          {
+            "date": "2026-12-05",
+            "items": [
+              {
+                "id": "item_demo_01",
+                "placeId": "place_elephant_hill",
+                "startsAt": "2026-12-05T09:00:00+08:00",
+                "stayMinutes": 90,
+                "incomingLeg": {
+                  "mode": "transit",
+                  "durationMinutes": 25,
+                  "distanceMeters": 6200,
+                  "walkingDistanceMeters": 800,
+                  "path": [
+                    { "lng": 110.2894, "lat": 25.3298 },
+                    { "lng": 110.2968, "lat": 25.2465 }
+                  ],
+                  "status": "available",
+                  "source": "演示路线",
+                  "fetchedAt": "2026-12-01T09:30:00+08:00"
+                },
+                "costs": [
+                  { "category": "local_transport", "amountFen": 600 },
+                  { "category": "admission", "amountFen": 11000 },
+                  { "category": "food", "amountFen": null }
+                ],
+                "opening": {
+                  "status": "open",
+                  "source": "景区公示",
+                  "fetchedAt": "2026-12-01T09:30:00+08:00"
+                },
+                "status": "planned",
+                "locked": false,
+                "reason": "从桂林站出发，先看临江的喀斯特地标，节奏留有空隙。",
+                "cultureTags": ["山水"],
+                "sources": [
+                  {
+                    "id": "src_elephant_hill_official",
+                    "title": "象鼻山景区介绍",
+                    "publisher": "象鼻山景区",
+                    "url": "https://example.com/elephant-hill",
+                    "checkedOn": "2026-11-20"
+                  }
+                ]
+              },
+              {
+                "id": "item_demo_02",
+                "placeId": "place_jingjiang",
+                "startsAt": "2026-12-05T11:30:00+08:00",
+                "stayMinutes": 120,
+                "incomingLeg": {
+                  "mode": "transit",
+                  "durationMinutes": 30,
+                  "distanceMeters": 4500,
+                  "walkingDistanceMeters": 600,
+                  "path": [
+                    { "lng": 110.2968, "lat": 25.2465 },
+                    { "lng": 110.2975, "lat": 25.2834 }
+                  ],
+                  "status": "available",
+                  "source": "演示路线",
+                  "fetchedAt": "2026-12-01T09:30:00+08:00"
+                },
+                "costs": [
+                  { "category": "local_transport", "amountFen": 400 },
+                  { "category": "admission", "amountFen": 800 }
+                ],
+                "opening": {
+                  "status": "unknown",
+                  "source": null,
+                  "fetchedAt": null
+                },
+                "status": "planned",
+                "locked": true,
+                "reason": "同日衔接王城，补上历史文化主题。该项在样例中为锁定项。",
+                "cultureTags": ["历史文化"],
+                "sources": []
+              }
+            ]
+          },
+          {
+            "date": "2026-12-06",
+            "items": [
+              {
+                "id": "item_demo_03",
+                "placeId": "place_west_street",
+                "startsAt": "2026-12-06T10:00:00+08:00",
+                "stayMinutes": 150,
+                "incomingLeg": null,
+                "costs": [
+                  { "category": "food", "amountFen": null }
+                ],
+                "opening": {
+                  "status": "open",
+                  "source": "街区公开信息",
+                  "fetchedAt": "2026-12-01T09:30:00+08:00"
+                },
+                "status": "planned",
+                "locked": false,
+                "reason": "第二天转到阳朔，具体出发点还未确认。",
+                "cultureTags": ["美食"],
+                "sources": []
+              }
+            ]
+          }
+        ],
+        "updatedAt": "2026-12-01T09:30:00+08:00"
+      },
+      "places": [
+        {
+          "id": "place_guilin_station",
+          "name": "桂林站",
+          "region": "guilin_urban",
+          "location": { "lng": 110.2894, "lat": 25.3298 },
+          "tags": ["交通"],
+          "setting": "mixed",
+          "suggestedStayMinutes": 0,
+          "estimatedFeePerPersonFen": 0,
+          "sources": []
+        },
+        {
+          "id": "place_elephant_hill",
+          "name": "象鼻山",
+          "region": "guilin_urban",
+          "location": { "lng": 110.2968, "lat": 25.2465 },
+          "tags": ["山水"],
+          "setting": "outdoor",
+          "suggestedStayMinutes": 90,
+          "estimatedFeePerPersonFen": 5500,
+          "sources": []
+        },
+        {
+          "id": "place_jingjiang",
+          "name": "靖江王城",
+          "region": "guilin_urban",
+          "location": { "lng": 110.2975, "lat": 25.2834 },
+          "tags": ["历史文化"],
+          "setting": "mixed",
+          "suggestedStayMinutes": 120,
+          "estimatedFeePerPersonFen": 400,
+          "sources": []
+        },
+        {
+          "id": "place_west_street",
+          "name": "阳朔西街",
+          "region": "yangshuo",
+          "location": { "lng": 110.4962, "lat": 24.7786 },
+          "tags": ["美食", "街区"],
+          "setting": "outdoor",
+          "suggestedStayMinutes": 150,
+          "estimatedFeePerPersonFen": null,
+          "sources": []
+        }
+      ],
+      "issues": [
+        {
+          "code": "COST_UNKNOWN",
+          "message": "象鼻山附近用餐费用待确认",
+          "severity": "pending",
+          "itemIds": ["item_demo_01"],
+          "field": "costs"
+        },
+        {
+          "code": "OPENING_UNKNOWN",
+          "message": "靖江王城该时段开放状态待确认",
+          "severity": "pending",
+          "itemIds": ["item_demo_02"],
+          "field": "opening"
+        },
+        {
+          "code": "ORIGIN_UNCONFIRMED",
+          "message": "12 月 6 日第一项还没有确认出发点",
+          "severity": "pending",
+          "itemIds": ["item_demo_03"],
+          "field": "incomingLeg"
+        },
+        {
+          "code": "COST_UNKNOWN",
+          "message": "西街用餐费用待确认",
+          "severity": "pending",
+          "itemIds": ["item_demo_03"],
+          "field": "costs"
+        }
+      ],
+      "weather": [
+        {
+          "region": "guilin_urban",
+          "date": "2026-12-05",
+          "condition": {
+            "text": "多云",
+            "tempMinC": 11,
+            "tempMaxC": 18,
+            "precipProbabilityPercent": 20
+          },
+          "source": "演示天气",
+          "fetchedAt": "2026-12-01T09:30:00+08:00",
+          "status": "available"
+        },
+        {
+          "region": "yangshuo",
+          "date": "2026-12-06",
+          "condition": {
+            "text": "小雨",
+            "tempMinC": 13,
+            "tempMaxC": 17,
+            "precipProbabilityPercent": 70
+          },
+          "source": "演示天气",
+          "fetchedAt": "2026-12-01T09:30:00+08:00",
+          "status": "available"
+        }
+      ],
+      "toolRuns": [
+        {
+          "tool": "searchPlaces",
+          "status": "success",
+          "message": "已从本地目录筛选桂林城区和阳朔地点",
+          "durationMs": 12
+        },
+        {
+          "tool": "getWeather",
+          "status": "success",
+          "message": "已查询两日演示天气",
+          "durationMs": 8
+        },
+        {
+          "tool": "getRoute",
+          "status": "partial",
+          "message": "12 月 5 日两段路线已生成，12 月 6 日出发点未确认",
+          "durationMs": 15
+        },
+        {
+          "tool": "validateTrip",
+          "status": "success",
+          "message": "未发现阻塞冲突，有 4 项待确认",
+          "durationMs": 6
+        }
+      ]
+    }
+  },
+  "warnings": [
+    {
+      "code": "DEMO_DATA",
+      "message": "当前为演示数据",
+      "severity": "warning",
+      "itemIds": []
+    }
+  ]
+}
