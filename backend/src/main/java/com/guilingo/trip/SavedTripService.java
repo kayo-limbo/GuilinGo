@@ -64,7 +64,7 @@ public class SavedTripService {
 
     @Transactional
     public Trip update(String userId, String tripId, Trip trip) {
-        SavedTripEntity entity = require(userId, tripId);
+        SavedTripEntity entity = requireForWrite(userId, tripId);
         if (trip.getId() != null && !trip.getId().isBlank() && !trip.getId().equals(tripId)) {
             invalid("id", "路径里的行程编号和请求体不一致");
         }
@@ -84,13 +84,19 @@ public class SavedTripService {
 
     @Transactional
     public void delete(String userId, String tripId) {
-        trips.delete(require(userId, tripId));
+        trips.delete(requireForWrite(userId, tripId));
     }
 
     private SavedTripEntity require(String userId, String tripId) {
-        return trips.findById(key(userId, tripId)).orElseThrow(() -> new ApiException(
-                404, "TRIP_NOT_FOUND", "没有找到这份已保存的行程", false, Map.of("tripId", tripId)
-        ));
+        return trips.findById(key(userId, tripId)).orElseThrow(() -> notFound(tripId));
+    }
+
+    private SavedTripEntity requireForWrite(String userId, String tripId) {
+        return trips.findLockedById(key(userId, tripId)).orElseThrow(() -> notFound(tripId));
+    }
+
+    private ApiException notFound(String tripId) {
+        return new ApiException(404, "TRIP_NOT_FOUND", "没有找到这份已保存的行程", false, Map.of("tripId", tripId));
     }
 
     private void prepare(Trip trip, boolean creating) {

@@ -20,6 +20,8 @@ public class UserEntity {
     private String username;
     @Column(nullable = false, length = 100)
     private String passwordHash;
+    @Column(nullable = false, columnDefinition = "boolean default false")
+    private boolean catalogEditor;
     @Column(nullable = false)
     private String createdAt;
 }

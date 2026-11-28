@@ -1,6 +1,7 @@
 package com.guilingo.catalog;
 
 import com.guilingo.auth.AuthService;
+import com.guilingo.common.ApiException;
 import com.guilingo.common.ApiSuccess;
 import com.guilingo.common.Ids;
 import com.guilingo.common.Issue;
@@ -57,7 +58,7 @@ public class CatalogController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody CatalogService.PlaceInput input
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         return stored(Map.of("place", catalog.createPlace(input)));
     }
 
@@ -67,7 +68,7 @@ public class CatalogController {
             @PathVariable String placeId,
             @RequestBody CatalogService.PlaceInput input
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         return stored(Map.of("place", catalog.updatePlace(placeId, input)));
     }
 
@@ -76,7 +77,7 @@ public class CatalogController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable String placeId
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         catalog.deletePlace(placeId);
         return stored(Map.of("deleted", true));
     }
@@ -108,7 +109,7 @@ public class CatalogController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody CatalogService.CultureInput input
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         CultureView entry = catalog.createCulture(input);
         return stored(Map.of("entry", entry, "places", catalog.placesFor(entry.placeIds())));
     }
@@ -119,7 +120,7 @@ public class CatalogController {
             @PathVariable String entryId,
             @RequestBody CatalogService.CultureInput input
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         CultureView entry = catalog.updateCulture(entryId, input);
         return stored(Map.of("entry", entry, "places", catalog.placesFor(entry.placeIds())));
     }
@@ -129,9 +130,15 @@ public class CatalogController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @PathVariable String entryId
     ) {
-        auth.requireUserFromHeader(authorization);
+        requireCatalogEditor(authorization);
         catalog.deleteCulture(entryId);
         return stored(Map.of("deleted", true));
+    }
+
+    private void requireCatalogEditor(String authorization) {
+        if (!auth.requireUserFromHeader(authorization).isCatalogEditor()) {
+            throw new ApiException(403, "CATALOG_WRITE_FORBIDDEN", "当前账号没有目录维护权限", false, Map.of());
+        }
     }
 
     private ApiSuccess<Map<String, Object>> ok(Map<String, Object> data) {
