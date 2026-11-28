@@ -26,6 +26,28 @@ CREATE DATABASE IF NOT EXISTS guilingo DEFAULT CHARACTER SET utf8mb4;
 UPDATE users SET catalog_editor = TRUE WHERE id = '<已核验的账号 ID>';
 ```
 
+## 正式地点目录
+
+设为 `GUILINGO_DATA_MODE=live` 时启用正式目录。高德点位使用 GCJ-02 坐标，象鼻山选游客中心、桂林站选出站口、王城选售票处作为接驳锚点。桂林博物馆及阳朔徐悲鸿故居列为室内候选。票价、营业或预约信息会变化，未取得可靠资料的金额保持未知，行程开放状态需以场馆当天公示为准。
+
+正式目录沿用旧地点 ID，在空库或首次升级样例目录时导入。已录入正式来源的维护记录，以及正式目录中日后的删除，都会保留。以生产数据库启动前备份，若需要更换数据库地址可配置 `MYSQL_URL`。
+
+## 高德联调
+
+高德天气和路线默认使用演示数据。在本地 PowerShell 或 IDEA 的后端启动配置中设置以下服务端变量，即可切换到高德 Web 服务。地点和文化仍通过项目目录维护。正式联调应核对目录里的 GCJ-02 坐标，并更新样例资料的来源。
+
+```dotenv
+GUILINGO_DATA_MODE=live
+AMAP_WEB_SERVICE_KEY=
+GUILINGO_AGENT_MODE=deepseek
+DEEPSEEK_API_KEY=
+DEEPSEEK_MODEL=deepseek-flash
+```
+
+填写高德 Web 服务类型的 Key 后重启后端。高德天气仅覆盖供应商返回的预报日期，未覆盖时仍可生成行程并标注待确认。天气重规划需要对应日期的预报。步行、驾车和公交使用高德路线，混合交通优先查公交，再尝试步行。公交报价只有在供应商返回有效费用时才纳入预算。缺失路段和价格以待确认返回。
+
+开发时可把 `GUILINGO_DATA_MODE` 恢复为 `mock`，保留 DeepSeek 配置进行模拟工具联调。
+
 ## 测试
 
 ```powershell

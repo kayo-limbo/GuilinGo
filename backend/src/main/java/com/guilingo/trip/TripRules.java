@@ -1,13 +1,16 @@
 package com.guilingo.trip;
 
 import com.guilingo.catalog.PlaceView;
+import com.guilingo.common.ApiException;
 import com.guilingo.common.Ids;
 import com.guilingo.common.Issue;
+import com.guilingo.travel.TravelData;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import static com.guilingo.trip.TripModels.*;
@@ -22,8 +25,8 @@ public class TripRules {
 
     public void recomputeBudget(Trip trip) {
         Set<String> included = new HashSet<>(trip.getBudget().getIncludedCategories());
-        int known = 0;
-        int plannedKnown = 0;
+        long known = 0;
+        long plannedKnown = 0;
         boolean unknown = false;
         for (TripItem item : items(trip)) {
             for (Cost cost : item.getCosts()) {
@@ -41,10 +44,13 @@ public class TripRules {
             }
         }
         known += trip.getBudget().getSpentOutsidePlanFen();
-        trip.getBudget().setKnownTotalFen(known);
+        if (known > Integer.MAX_VALUE) {
+            throw conflict(List.of(Issue.of("OVER_BUDGET", "已知费用超过可处理的金额范围", "blocking", List.of(), "budget")));
+        }
+        trip.getBudget().setKnownTotalFen((int) known);
         trip.getBudget().setHasUnknownCosts(unknown);
         Integer remaining = trip.getBudget().getRemainingLimitFen();
-        trip.getBudget().setKnownRemainingFen(remaining == null ? null : remaining - plannedKnown);
+        trip.getBudget().setKnownRemainingFen(remaining == null ? null : remaining - (int) plannedKnown);
     }
 
     public List<Issue> collectIssues(Trip trip) {
@@ -55,18 +61,25 @@ public class TripRules {
             List<TripItem> dayItems = day.getItems();
             for (int itemIndex = 0; itemIndex < dayItems.size(); itemIndex++) {
                 TripItem item = dayItems.get(itemIndex);
+                if (!TripInput.onDate(Ids.plusMinutes(item.getStartsAt(), item.getStayMinutes() - 1), day.getDate())) {
+                    issues.add(Issue.of("TIME_OVERLAP", "「" + name(item) + "」超出当天可安排时段", "blocking", List.of(item.getId()), "startsAt"));
+                }
                 if (item.getIncomingLeg() == null) {
                     if (!(dayIndex == 0 && itemIndex == 0)) {
                         issues.add(Issue.of("ORIGIN_UNCONFIRMED", day.getDate() + " 的「" + name(item) + "」还没有确认出发点", "pending", List.of(item.getId()), "incomingLeg"));
                     }
                 } else if ("unavailable".equals(item.getIncomingLeg().getStatus())) {
                     issues.add(Issue.of("ROUTE_UNKNOWN", "前往「" + name(item) + "」的路线待确认", "pending", List.of(item.getId()), "incomingLeg"));
+                } else if (TravelData.missingGeometry(item.getIncomingLeg())) {
+                    issues.add(Issue.of("ROUTE_UNKNOWN", "前往「" + name(item) + "」的路线缺少地图轨迹", "pending", List.of(item.getId()), "incomingLeg.path"));
                 }
                 if (item.getCosts().stream().anyMatch(cost -> cost.getAmountFen() == null)) {
                     issues.add(Issue.of("COST_UNKNOWN", "「" + name(item) + "」有费用待确认", "pending", List.of(item.getId()), "costs"));
                 }
-                if (item.getOpening() != null && "unknown".equals(item.getOpening().getStatus())) {
+                if (item.getOpening() == null || "unknown".equals(item.getOpening().getStatus())) {
                     issues.add(Issue.of("OPENING_UNKNOWN", "「" + name(item) + "」该时段开放状态待确认", "pending", List.of(item.getId()), "opening"));
+                } else if ("closed".equals(item.getOpening().getStatus())) {
+                    issues.add(Issue.of("PLACE_CLOSED", "「" + name(item) + "」该时段关闭", "blocking", List.of(item.getId()), "opening"));
                 }
                 if (itemIndex > 0) {
                     TripItem previous = dayItems.get(itemIndex - 1);
@@ -83,13 +96,13 @@ public class TripRules {
             Integer limit = trip.getPreferences().getMaxWalkingMetersPerDay();
             if (limit != null && !dayItems.isEmpty()) {
                 boolean missing = dayItems.stream().anyMatch(item -> item.getIncomingLeg() == null || item.getIncomingLeg().getWalkingDistanceMeters() == null);
-                if (missing) {
+                long knownWalking = dayItems.stream().map(TripItem::getIncomingLeg)
+                        .filter(Objects::nonNull).map(RouteLeg::getWalkingDistanceMeters)
+                        .filter(Objects::nonNull).mapToLong(Integer::longValue).sum();
+                if (knownWalking > limit) {
+                    issues.add(Issue.of("WALKING_LIMIT_EXCEEDED", day.getDate() + " 的已知步行距离超过每日上限", "blocking", dayItems.stream().map(TripItem::getId).toList(), "incomingLeg"));
+                } else if (missing) {
                     issues.add(Issue.of("ROUTE_UNKNOWN", day.getDate() + " 的步行距离不完整，无法核对每日上限", "pending", dayItems.stream().map(TripItem::getId).toList(), "incomingLeg"));
-                } else {
-                    int total = dayItems.stream().mapToInt(item -> item.getIncomingLeg().getWalkingDistanceMeters()).sum();
-                    if (total > limit) {
-                        issues.add(Issue.of("WALKING_LIMIT_EXCEEDED", day.getDate() + " 的已知步行距离超过每日上限", "blocking", dayItems.stream().map(TripItem::getId).toList(), "incomingLeg"));
-                    }
                 }
             }
         }
@@ -100,6 +113,17 @@ public class TripRules {
             issues.add(Issue.of("OVER_BUDGET", "已知的未出行费用已超过剩余额度", "blocking", items(trip).stream().filter(item -> "planned".equals(item.getStatus())).map(TripItem::getId).toList(), "budget"));
         }
         return issues;
+    }
+
+    void requireFeasible(Trip trip) {
+        List<Issue> blocking = collectIssues(trip).stream().filter(issue -> "blocking".equals(issue.severity())).toList();
+        if (!blocking.isEmpty()) {
+            throw conflict(blocking);
+        }
+    }
+
+    private static ApiException conflict(List<Issue> issues) {
+        return new ApiException(422, "TRIP_CONFLICT", "行程与限制冲突", false, java.util.Map.of("issues", issues));
     }
 
     public List<PlaceView> placesForTrip(Trip trip) {

@@ -4,6 +4,9 @@ import com.guilingo.common.ApiException;
 import com.guilingo.common.ApiSuccess;
 import com.guilingo.common.Ids;
 import com.guilingo.common.Issue;
+import com.guilingo.travel.TravelData;
+import com.guilingo.catalog.DemoData;
+import java.util.ArrayList;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -16,13 +19,13 @@ public class TripController {
     private final PlanService plans;
     private final EditService edits;
     private final ReplanService replans;
-    private final TripRules rules;
+    private final TravelData travel;
 
-    public TripController(PlanService plans, EditService edits, ReplanService replans, TripRules rules) {
+    public TripController(PlanService plans, EditService edits, ReplanService replans, TravelData travel) {
         this.plans = plans;
         this.edits = edits;
         this.replans = replans;
-        this.rules = rules;
+        this.travel = travel;
     }
 
     @PostMapping("/api/v1/trips/plan")
@@ -47,30 +50,52 @@ public class TripController {
 
     @PostMapping("/api/v1/weather/refresh")
     public ApiSuccess<Map<String, Object>> weather(@RequestBody WeatherRequest request) {
-        if (request.toDate().compareTo(request.fromDate()) < 0) {
-            throw new ApiException(400, "INVALID_REQUEST", "结束日期不能早于开始日期", false, Map.of(
-                    "fields", List.of(Map.of("path", "toDate", "message", "结束日期不能早于开始日期"))
-            ));
+        if (request.region() == null || !TravelData.REGIONS.contains(request.region())) {
+            throw TripInput.invalid("region", "请选择桂林城区或阳朔");
         }
-        if (!plans.mock()) {
-            throw new ApiException(503, "UPSTREAM_UNAVAILABLE", "暂时无法获取天气预报", true, Map.of("tool", "getWeather"));
+        List<String> dates = TripInput.dates(request.fromDate(), request.toDate(), "toDate", 31);
+        var session = travel.session();
+        long start = System.nanoTime();
+        var reports = dates.stream().map(date -> session.weather(request.region(), date)).toList();
+        var run = PlanService.weatherRun(reports, (int) ((System.nanoTime() - start) / 1_000_000));
+        var warnings = new ArrayList<Issue>();
+        if (travel.demo()) {
+            warnings.add(demoWarning());
         }
-        List<TripModels.WeatherReport> weather = Ids.eachDate(request.fromDate(), request.toDate()).stream()
-                .map(date -> rules.mockWeather(request.region(), date))
-                .toList();
-        TripModels.ToolRun toolRun = new TripModels.ToolRun();
-        toolRun.setTool("getWeather");
-        toolRun.setStatus("success");
-        toolRun.setMessage("已查询" + ("yangshuo".equals(request.region()) ? "阳朔" : "桂林城区") + "演示天气");
-        toolRun.setDurationMs(8);
-        return ok(Map.of("weather", weather, "toolRuns", List.of(toolRun)));
+        reports.stream().filter(report -> "unavailable".equals(report.getStatus())).forEach(report ->
+                warnings.add(Issue.of("WEATHER_UNKNOWN", report.getDate() + " 暂无天气预报", "pending", List.of())));
+        return new ApiSuccess<>(Ids.requestId(), Map.of("weather", reports, "toolRuns", List.of(run)), warnings);
     }
 
     private <T> ApiSuccess<T> ok(T data) {
-        List<Issue> warnings = plans.mock()
-                ? List.of(Issue.of("DEMO_DATA", "当前为演示数据", "warning", List.of()))
-                : List.of();
+        TripModels.TripResult result = null;
+        if (data instanceof PlanService.PlanResult plan) {
+            result = plan.getResult();
+        } else if (data instanceof TripModels.TripResult trip) {
+            result = trip;
+        } else if (data instanceof ReplanService.Proposal proposal) {
+            result = proposal.getCandidate();
+        }
+        var warnings = new ArrayList<Issue>();
+        if (travel.demo() || (result != null && containsDemo(result))) {
+            warnings.add(demoWarning());
+        }
+        if (!travel.demo() && result != null) {
+            result.getIssues().stream().filter(issue -> List.of("WEATHER_UNKNOWN", "ROUTE_UNKNOWN", "COST_UNKNOWN")
+                    .contains(issue.code())).forEach(warnings::add);
+        }
         return new ApiSuccess<>(Ids.requestId(), data, warnings);
+    }
+
+    private static boolean containsDemo(TripModels.TripResult result) {
+        return result.getPlaces().stream().anyMatch(place -> DemoData.hasDemoSource(place.sources()))
+                || result.getTrip().getDays().stream().flatMap(day -> day.getItems().stream()).anyMatch(item ->
+                    DemoData.hasDemoSource(item.getSources()) || item.getIncomingLeg() != null
+                            && item.getIncomingLeg().getSource() != null && item.getIncomingLeg().getSource().startsWith("演示"));
+    }
+
+    private static Issue demoWarning() {
+        return Issue.of("DEMO_DATA", "当前结果包含演示数据", "warning", List.of());
     }
 
     public record WeatherRequest(String region, String fromDate, String toDate) {

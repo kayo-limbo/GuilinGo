@@ -14,6 +14,10 @@ public final class DemoData {
             "2026-11-27"
     );
 
+    public static boolean hasDemoSource(List<SourceView> sources) {
+        return sources != null && sources.stream().anyMatch(source -> source != null && SOURCE.id().equals(source.id()));
+    }
+
     public static List<PlaceView> places() {
         return List.of(
                 place("place_guilin_station", "桂林站", "guilin_urban", 110.2894, 25.3298, List.of("交通"), "mixed", 0, 0),
@@ -22,7 +26,8 @@ public final class DemoData {
                 place("place_west_street", "阳朔西街", "yangshuo", 110.4962, 24.7786, List.of("美食", "街区"), "outdoor", 150, null),
                 place("place_solitary_beauty", "独秀峰", "guilin_urban", 110.2972, 25.2848, List.of("历史文化", "山水"), "outdoor", 60, null),
                 place("place_east_west_lane", "东西巷", "guilin_urban", 110.2964, 25.2789, List.of("历史文化", "街区"), "outdoor", 60, 0),
-                place("place_yulong_river", "遇龙河", "yangshuo", 110.456, 24.785, List.of("山水"), "outdoor", 120, null)
+                place("place_yulong_river", "遇龙河", "yangshuo", 110.456, 24.785, List.of("山水"), "outdoor", 120, null),
+                place("place_xu_beihong_residence", "徐悲鸿故居", "yangshuo", 110.4968, 24.7788, List.of("历史文化"), "indoor", 45, null)
         );
     }
 

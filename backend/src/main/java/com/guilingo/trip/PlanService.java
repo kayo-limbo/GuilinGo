@@ -1,12 +1,14 @@
 package com.guilingo.trip;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.guilingo.agent.AgentPlanner;
 import com.guilingo.catalog.LocationView;
 import com.guilingo.catalog.PlaceView;
 import com.guilingo.common.ApiException;
 import com.guilingo.common.Ids;
+import com.guilingo.common.Issue;
 import lombok.Data;
-import org.springframework.beans.factory.annotation.Value;
+import com.guilingo.travel.TravelData;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -20,15 +22,20 @@ public class PlanService {
     private static final List<String> DEFAULT_CATEGORIES = List.of("admission", "local_transport", "food", "experience");
     private final PlaceLookup places;
     private final TripRules rules;
-    private final boolean mock;
+    private final TravelData travel;
+    private final AgentPlanner agent;
 
-    public PlanService(PlaceLookup places, TripRules rules, @Value("${guilingo.data-mode:mock}") String dataMode) {
+    public PlanService(PlaceLookup places, TripRules rules, AgentPlanner agent, TravelData travel) {
         this.places = places;
         this.rules = rules;
-        this.mock = !"live".equals(dataMode);
+        this.travel = travel;
+        this.agent = agent;
     }
 
     public PlanResult plan(PlanRequest request) {
+        if (agent.enabled()) {
+            return agent.plan(request, this);
+        }
         Constraints constraints = request.getConstraints();
         List<Question> questions = new ArrayList<>();
         if (constraints == null || constraints.getStartDate() == null) {
@@ -53,31 +60,45 @@ public class PlanService {
         String endDate = constraints.getEndDate();
         int partySize = constraints.getPartySize();
         Origin origin = constraints.getOrigin();
-        if (endDate.compareTo(startDate) < 0) {
-            throw new ApiException(400, "INVALID_REQUEST", "结束日期不能早于出发日期", false, Map.of(
-                    "fields", List.of(Map.of("path", "constraints.endDate", "message", "结束日期不能早于出发日期"))
-            ));
+        List<String> dates = TripInput.dates(startDate, endDate, "constraints.endDate", 14);
+        if (partySize < 1 || partySize > 100) {
+            throw TripInput.invalid("constraints.partySize", "出行人数须为 1 到 100");
         }
-        List<String> dates = Ids.eachDate(startDate, endDate);
-        if (dates.size() > 14) {
-            throw new ApiException(400, "INVALID_REQUEST", "首版最多规划 14 天", false, Map.of(
-                    "fields", List.of(Map.of("path", "constraints.endDate", "message", "首版最多规划 14 天"))
-            ));
+        if (origin.getPlaceId() == null && origin.getLocation() == null) {
+            throw TripInput.invalid("constraints.origin", "请提供可定位的出发点");
         }
         if (origin.getPlaceId() != null && places.findPlace(origin.getPlaceId()).isEmpty()) {
             throw new ApiException(404, "PLACE_NOT_FOUND", "出发点不在地点目录中", false, Map.of("placeId", origin.getPlaceId()));
         }
-        if (!mock) {
-            throw new ApiException(503, "UPSTREAM_UNAVAILABLE", "真实地图和模型尚未接入", true, Map.of("tool", "getRoute"));
+        if (!mock()) {
+            throw new ApiException(503, "UPSTREAM_UNAVAILABLE", "请在服务端启用行程规划模型", true, Map.of("tool", "deepseek"));
         }
         boolean sample = "2026-12-05".equals(startDate) && "2026-12-06".equals(endDate) && partySize == 2 && "place_guilin_station".equals(origin.getPlaceId());
+        Trip trip = newTrip(constraints, sample);
+        List<String> ids = sample ? List.of("item_demo_01", "item_demo_02", "item_demo_03") : List.of(Ids.id("item"), Ids.id("item"), Ids.id("item"));
+        trip.getDays().get(0).getItems().add(elephant(ids.get(0), dates.get(0), partySize, sample));
+        trip.getDays().get(0).getItems().add(jingjiang(ids.get(1), dates.get(0), partySize, sample));
+        if (dates.size() > 1) {
+            trip.getDays().get(1).getItems().add(westStreet(ids.get(2), dates.get(1)));
+        }
+        rules.recomputeBudget(trip);
+        PlanResult result = new PlanResult();
+        result.setOutcome("planned");
+        result.setResult(toResult(trip, planRuns(dates.size() > 1)));
+        return result;
+    }
+
+    public Trip newTrip(Constraints constraints, boolean sample) {
+        String startDate = constraints.getStartDate();
+        String endDate = constraints.getEndDate();
+        Origin origin = constraints.getOrigin();
         PlaceView catalogOrigin = origin.getPlaceId() == null ? null : places.findPlace(origin.getPlaceId()).orElse(null);
         Trip trip = new Trip();
         trip.setId(sample ? "trip_demo_01" : Ids.id("trip"));
         trip.setVersion(1);
         trip.setStartDate(startDate);
         trip.setEndDate(endDate);
-        trip.setPartySize(partySize);
+        trip.setPartySize(constraints.getPartySize());
         if (catalogOrigin != null) {
             Origin resolved = new Origin();
             resolved.setPlaceId(catalogOrigin.id());
@@ -102,28 +123,16 @@ public class PlanService {
                 ? constraints.getBudget().getIncludedCategories() : new ArrayList<>(DEFAULT_CATEGORIES));
         trip.setBudget(budget);
         trip.setUpdatedAt(Ids.MOCK_TIME);
-        dates.forEach(date -> {
+        Ids.eachDate(startDate, endDate).forEach(date -> {
             TripDay day = new TripDay();
             day.setDate(date);
             trip.getDays().add(day);
         });
-        List<String> ids = sample ? List.of("item_demo_01", "item_demo_02", "item_demo_03") : List.of(Ids.id("item"), Ids.id("item"), Ids.id("item"));
-        if (!dates.isEmpty()) {
-            trip.getDays().get(0).getItems().add(elephant(ids.get(0), dates.get(0), partySize, sample));
-            trip.getDays().get(0).getItems().add(jingjiang(ids.get(1), dates.get(0), partySize, sample));
-        }
-        if (dates.size() > 1) {
-            trip.getDays().get(1).getItems().add(westStreet(ids.get(2), dates.get(1)));
-        }
-        rules.recomputeBudget(trip);
-        PlanResult result = new PlanResult();
-        result.setOutcome("planned");
-        result.setResult(toResult(trip, planRuns(dates.size() > 1)));
-        return result;
+        return trip;
     }
 
     public TripResult toResult(Trip trip) {
-        return toResult(trip, validateRun(trip));
+        return toResult(trip, List.of(validationRun(trip)));
     }
 
     public TripResult toResult(Trip trip, List<ToolRun> toolRuns) {
@@ -131,8 +140,18 @@ public class PlanService {
         result.setTrip(trip);
         result.setPlaces(rules.placesForTrip(trip));
         result.setIssues(rules.collectIssues(trip));
-        result.setWeather(mock ? rules.weatherForTrip(trip) : unavailableWeather(trip));
-        result.setToolRuns(toolRuns);
+        long weatherStarted = System.nanoTime();
+        List<WeatherReport> weather = weatherFor(trip);
+        result.setWeather(weather);
+        var runs = new ArrayList<>(toolRuns);
+        if (runs.stream().noneMatch(run -> "getWeather".equals(run.getTool()))) {
+            runs.add(weatherRun(weather, (int) ((System.nanoTime() - weatherStarted) / 1_000_000)));
+        }
+        result.setToolRuns(runs);
+        if (!mock()) {
+            weather.stream().filter(report -> "unavailable".equals(report.getStatus())).forEach(report ->
+                    result.getIssues().add(Issue.of("WEATHER_UNKNOWN", report.getDate() + " 暂无该区域天气预报", "pending", List.of())));
+        }
         return result;
     }
 
@@ -148,7 +167,7 @@ public class PlanService {
         opening.setStatus("unknown");
         item.setOpening(opening);
         item.setStatus("planned");
-        item.setReason("已加入" + place.name() + "，路线和开放状态待确认。");
+        item.setReason("已加入" + place.name() + "，开放状态待确认。");
         item.setCultureTags(new ArrayList<>(place.tags()));
         item.setSources(new ArrayList<>(place.sources()));
         return item;
@@ -163,13 +182,15 @@ public class PlanService {
     }
 
     public boolean mock() {
-        return mock;
+        return travel.demo();
     }
 
     private List<Cost> costsFor(PlaceView place, int partySize) {
         Cost admission = new Cost();
         admission.setCategory("admission");
-        admission.setAmountFen(place.estimatedFeePerPersonFen() == null ? null : place.estimatedFeePerPersonFen() * partySize);
+        Integer perPerson = place.estimatedFeePerPersonFen();
+        admission.setAmountFen(perPerson == null || (long) perPerson * partySize > Integer.MAX_VALUE
+                ? null : perPerson * partySize);
         Cost transport = new Cost();
         transport.setCategory("local_transport");
         return List.of(admission, transport);
@@ -270,9 +291,9 @@ public class PlanService {
         return List.of(placesRun, weather, route, validate);
     }
 
-    private List<ToolRun> validateRun(Trip trip) {
+    ToolRun validationRun(Trip trip) {
         boolean blocking = rules.collectIssues(trip).stream().anyMatch(issue -> "blocking".equals(issue.severity()));
-        return List.of(run("validateTrip", blocking ? "partial" : "success", blocking ? "校验发现阻塞问题" : "已完成约束校验", 1));
+        return run("validateTrip", blocking ? "partial" : "success", blocking ? "校验发现阻塞问题" : "已完成约束校验", 1);
     }
 
     private ToolRun run(String tool, String status, String message, int duration) {
@@ -284,12 +305,30 @@ public class PlanService {
         return toolRun;
     }
 
-    private List<WeatherReport> unavailableWeather(Trip trip) {
-        return rules.weatherForTrip(trip).stream().peek(report -> {
-            report.setCondition(null);
-            report.setSource(null);
-            report.setStatus("unavailable");
-        }).toList();
+    private List<WeatherReport> weatherFor(Trip trip) {
+        var session = travel.session();
+        List<WeatherReport> reports = new ArrayList<>();
+        for (TripDay day : trip.getDays()) {
+            var regions = new java.util.LinkedHashSet<String>();
+            for (TripItem item : day.getItems()) {
+                places.findPlace(item.getPlaceId()).ifPresent(place -> regions.add(place.region()));
+            }
+            if (regions.isEmpty()) {
+                regions.add("guilin_urban");
+            }
+            regions.forEach(region -> reports.add(session.weather(region, day.getDate())));
+        }
+        return reports;
+    }
+
+    static ToolRun weatherRun(List<WeatherReport> reports, int durationMs) {
+        var run = new ToolRun();
+        run.setTool("getWeather");
+        long available = reports.stream().filter(report -> "available".equals(report.getStatus())).count();
+        run.setStatus(available == 0 ? "failed" : available < reports.size() ? "partial" : "success");
+        run.setMessage(available == reports.size() ? "已查询天气预报" : "部分或全部日期暂无天气预报");
+        run.setDurationMs(durationMs);
+        return run;
     }
 
     @Data

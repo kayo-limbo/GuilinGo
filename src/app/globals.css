@@ -101,7 +101,7 @@ summary::-webkit-details-marker { display: none; }
   border-radius: 8px; background: #fffcf3; box-shadow: 0 7px 22px #1e302729;
 }
 .date-popover label, .origin-select { display: flex; align-items: center; gap: 12px; }
-.date-popover input, .origin-select select, .origin-select input, .adjust-select select {
+.date-popover input, .origin-select select, .origin-select input, .adjust-select select, .adjust-select input, .activity-fields select {
   min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fffdf7;
 }
 .origin-select { margin-top: 9px; }
@@ -165,6 +165,12 @@ summary::-webkit-details-marker { display: none; }
 .stop-tools { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; padding: 0 8px 8px 51px; }
 .stop-tools span { font-size: .9em; color: #425b4c; }
 .stop-tools button { display: inline-flex; align-items: center; gap: 4px; color: var(--forest-dark); }
+.activity-editor { display: grid; gap: 8px; margin: 0 8px 12px 51px; font-size: .9em; }
+.activity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--forest-dark); }
+.activity-actions button, .activity-fields button { color: var(--forest-dark); text-decoration: underline; text-underline-offset: 3px; }
+.activity-fields { display: grid; gap: 6px; }
+.activity-fields label { display: grid; gap: 3px; color: var(--muted); min-width: 0; }
+.activity-fields button { justify-self: start; }
 .budget { display: flex; align-items: center; gap: 10px; padding: 13px 5px 3px; }
 .budget small { display: block; color: var(--muted); }
 .map-panel {

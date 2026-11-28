@@ -10,6 +10,7 @@ import {
 import { StaleWorkspace, loadWorkspace, storeWorkspace, type Workspace } from "./storage";
 import { TripMap, type NumberedStop } from "./trip-map";
 import { HomePreview } from "./home-preview";
+import { ActivityEditor } from "./activity-editor";
 
 type View = "home" | "workspace" | "culture";
 type Notice = { text: string; id?: string };
@@ -46,7 +47,10 @@ export default function GuilinGo() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pending, setPending] = useState<"plan" | "edit" | "weather" | "proposal" | null>(null);
-  const [job, setJob] = useState<"weather" | "place" | "delay">("weather");
+  const [job, setJob] = useState<"weather" | "place" | "delay" | "budget">("weather");
+  const [delayMinutes, setDelayMinutes] = useState("30");
+  const [remainingBudget, setRemainingBudget] = useState("");
+  const [cultureDemo, setCultureDemo] = useState(!liveMode);
   const [dayIndex, setDayIndex] = useState(0);
   const [selected, setSelected] = useState("");
   const [showMap, setShowMap] = useState(false);
@@ -109,6 +113,7 @@ export default function GuilinGo() {
     culture().then(response => {
       if (!active) return;
       setEntries(response.data.entries);
+      setCultureDemo(response.warnings.some(warning => warning.code === "DEMO_DATA"));
       setCulturePlaces(response.data.places);
       setCultureState("ready");
     }).catch(() => { if (active) setCultureState("failed"); });
@@ -173,8 +178,8 @@ export default function GuilinGo() {
     finally { setPending(null); }
   }
 
-  async function edit(operation: Operation) {
-    if (!result || pending) return;
+  async function edit(operation: Operation): Promise<boolean> {
+    if (!result || pending) return false;
     setPending("edit");
     setNotice(null);
     try {
@@ -185,8 +190,16 @@ export default function GuilinGo() {
         setOpened(null);
         openView("workspace");
       }
-    } catch (error) { await handleError(error); }
-    finally { setPending(null); }
+      if (operation.type === "move") {
+        setDayIndex(response.data.trip.days.findIndex(day => day.date === operation.targetDate));
+        setSelected(operation.itemId);
+        setWeather(null);
+      }
+      return true;
+    } catch (error) {
+      await handleError(error);
+      return false;
+    } finally { setPending(null); }
   }
 
   async function updateWeather() {
@@ -203,10 +216,21 @@ export default function GuilinGo() {
 
   async function propose() {
     if (!result || !day || pending) return;
-    if (job === "place" && !current) return;
+    if (job === "place" && (!current || current.locked || current.status !== "planned")) return;
+    const delay = Number(delayMinutes);
+    if (job === "delay" && (!Number.isInteger(delay) || delay < 1 || delay > 1440)) {
+      setNotice({ text: "请输入 1 到 1440 分钟的延误时长。" });
+      return;
+    }
+    const remaining = Math.round(Number(remainingBudget) * 100);
+    if (job === "budget" && (!remainingBudget.trim() || !Number.isSafeInteger(remaining) || remaining < 0 || remaining > 2147483647)) {
+      setNotice({ text: "请输入有效的剩余预算。" });
+      return;
+    }
     const event: Event = job === "place" && current ? { type: "place_unavailable", itemId: current.id }
-      : job === "delay" ? { type: "delayed", date: day.date, minutes: 30 }
-        : { type: "weather_changed", date: day.date, region };
+      : job === "delay" ? { type: "delayed", date: day.date, minutes: delay }
+        : job === "budget" ? { type: "budget_changed", remainingLimitFen: remaining }
+          : { type: "weather_changed", date: day.date, region };
     setPending("proposal");
     setProposal(null);
     setNotice(null);
@@ -345,6 +369,8 @@ export default function GuilinGo() {
                 {!item.locked && item.status === "planned" && <button type="button" disabled={!!pending}
                   onClick={() => { if (window.confirm(`移除${place?.name ?? "该活动"}？`)) void edit({ type: "remove", itemId: item.id }); }} aria-label="移除活动"><Trash2 size={15} /></button>}
               </div>}
+              {liveMode && day && current?.id === item.id && <ActivityEditor key={item.id} item={item} date={day.date}
+                result={result} busy={!!pending} onEdit={edit} />}
             </li>;
           })}</ol>
           {budget && <div className="budget"><Coins size={20} /><div><strong>费用估算　{yuan(budget.knownTotalFen)}</strong>
@@ -373,10 +399,17 @@ export default function GuilinGo() {
             </> : <>
               <p className="proposal-reason">{current?.locked ? `${currentPlace?.name ?? "当前活动"}已锁定，需要解锁后才能修改该活动。` : "天气、延误或景点不可用时，可以先预览调整，再决定是否应用。"}</p>
               {showControls && <label className="adjust-select">调整原因<select value={job} onChange={event => setJob(event.target.value as typeof job)}>
-                <option value="weather">{liveMode ? "天气变化" : "模拟降雨"}</option><option value="delay">延误 30 分钟</option>
-                <option value="place" disabled={!current || current.locked}>当前景点不可用</option>
+                <option value="weather">{liveMode ? "天气变化" : "模拟降雨"}</option><option value="delay">延误</option>
+                <option value="place" disabled={!current || current.locked || current.status !== "planned"}>当前景点不可用</option>
+                {liveMode && <option value="budget">降低剩余预算</option>}
               </select></label>}
-              <button className="primary" disabled={!!pending || (showControls && job === "place" && (!current || current.locked))} onClick={() => showControls ? void propose() : setShowControls(true)}>{pending === "proposal" ? "正在计算" : showControls ? "生成调整方案" : "调整行程"}</button>
+              {showControls && job === "delay" && <label className="adjust-select">延误分钟
+                <input type="number" min="1" max="1440" step="1" value={delayMinutes} onChange={event => setDelayMinutes(event.target.value)} />
+              </label>}
+              {showControls && job === "budget" && <label className="adjust-select">剩余预算（元）
+                <input type="number" min="0" step="0.01" value={remainingBudget} onChange={event => setRemainingBudget(event.target.value)} />
+              </label>}
+              <button className="primary" disabled={!!pending || (showControls && job === "place" && (!current || current.locked || current.status !== "planned"))} onClick={() => showControls ? void propose() : setShowControls(true)}>{pending === "proposal" ? "正在计算" : showControls ? "生成调整方案" : "调整行程"}</button>
             </>}
           </section>
           {!!result.issues.length && <section className="panel diagnostics"><h2>行程提示</h2><ul>{result.issues.filter(issue => !issue.itemIds.length || issue.itemIds.some(id => day?.items.some(item => item.id === id))).map((issue, index) =>
@@ -387,7 +420,7 @@ export default function GuilinGo() {
       </main>)}
 
     {view === "culture" && <main className="culture">
-      <div className="culture-heading"><h1>桂林文化探索</h1>{!liveMode && <span className="demo-badge">演示数据</span>}</div>
+      <div className="culture-heading"><h1>桂林文化探索</h1>{cultureDemo && <span className="demo-badge">演示数据</span>}</div>
       <div className="culture-filters" aria-label="文化主题">
         <button aria-pressed={theme === "all"} onClick={() => { setTheme("all"); setOpened(null); }}>全部</button>
         {categories.map(category => <button key={category.id} aria-pressed={theme === category.id} onClick={() => { setTheme(category.id); setOpened(null); }}>{category.label}</button>)}

@@ -29,6 +29,6 @@ public class SavedTripEntity {
     private String updatedAt;
 
     @Lob
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "LONGTEXT")
     private String payload;
 }

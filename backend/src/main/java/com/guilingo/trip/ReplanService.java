@@ -2,14 +2,16 @@ package com.guilingo.trip;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.guilingo.catalog.PlaceView;
+import com.guilingo.agent.AgentPlanner;
 import com.guilingo.common.ApiException;
 import com.guilingo.common.Ids;
 import com.guilingo.common.Issue;
 import lombok.Data;
 import org.springframework.stereotype.Service;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -17,79 +19,94 @@ import static com.guilingo.trip.TripModels.*;
 
 @Service
 public class ReplanService {
-    private final PlaceLookup places;
     private final TripRules rules;
     private final PlanService plans;
     private final ObjectMapper mapper;
+    private final AgentPlanner agent;
+    private final TripRouting routing;
 
-    public ReplanService(PlaceLookup places, TripRules rules, PlanService plans, ObjectMapper mapper) {
-        this.places = places;
+    public ReplanService(TripRules rules, PlanService plans, ObjectMapper mapper, AgentPlanner agent, TripRouting routing) {
         this.rules = rules;
         this.plans = plans;
         this.mapper = mapper;
+        this.agent = agent;
+        this.routing = routing;
     }
 
     public Proposal replan(ReplanBody request) {
-        if (request.getBaseVersion() != request.getTrip().getVersion()) {
-            throw new ApiException(409, "STALE_TRIP_VERSION", "行程版本已变化，请按最新行程重新生成调整方案", true, Map.of("currentVersion", request.getTrip().getVersion()));
-        }
+        TripInput.snapshot(request.getTrip(), request.getBaseVersion());
         Trip original = request.getTrip();
         Trip next = mapper.convertValue(original, Trip.class);
         JsonNode event = request.getEvent();
-        String type = event.path("type").asText();
-        if ("weather_changed".equals(type) && !plans.mock()) {
-            throw new ApiException(503, "UPSTREAM_UNAVAILABLE", "暂时无法获取用于判断的天气预报", true, Map.of("tool", "getWeather"));
+        if (event == null || !event.isObject()) {
+            throw TripInput.invalid("event", "请提供调整事件");
         }
+        String type = TripInput.text(event, "type", "event", true);
         if ("budget_changed".equals(type) && !event.has("remainingLimitFen") && !event.has("spentOutsidePlanFen")) {
             throw new ApiException(400, "INVALID_REQUEST", "预算变更至少提供一项", false, Map.of(
                     "fields", List.of(Map.of("path", "event", "message", "请提供剩余额度或计划外支出"))
             ));
         }
-        List<Issue> extra = apply(next, event);
-        next.setVersion(next.getVersion() + 1);
-        rules.recomputeBudget(next);
-        if ("budget_changed".equals(type)) {
-            boolean overLimit = next.getBudget().getLimitFen() != null && next.getBudget().getKnownTotalFen() > next.getBudget().getLimitFen();
-            boolean overRemaining = next.getBudget().getKnownRemainingFen() != null && next.getBudget().getKnownRemainingFen() < 0;
-            if (overLimit || overRemaining) {
-                throw new ApiException(422, "TRIP_CONFLICT", "调整后的已知费用超过预算", false, Map.of(
-                        "issues", List.of(Issue.of("OVER_BUDGET", overLimit ? "已知费用已超过预算上限" : "已知的未出行费用已超过剩余额度", "blocking", List.of(), "budget"))
-                ));
+        AgentPlanner.WeatherAdjustment adjustment = "weather_changed".equals(type)
+                ? agent.adjustWeather(original, next, event, plans) : null;
+        var runs = new ArrayList<ToolRun>();
+        if (adjustment == null) {
+            apply(next, event, type);
+            if (!"delayed".equals(type)) {
+                runs.add(routing.reconnect(original, next, false));
             }
+            rules.recomputeBudget(next);
+            rules.requireFeasible(next);
+            runs.add(plans.validationRun(next));
+        } else {
+            runs.addAll(adjustment.runs());
         }
-        TripResult candidate = plans.toResult(next);
-        candidate.getIssues().addAll(extra);
+        next.setVersion(next.getVersion() + 1);
+        next.setUpdatedAt(Ids.now());
+        TripResult candidate = plans.toResult(next, runs);
+        if (adjustment != null) {
+            candidate.getIssues().addAll(adjustment.issues());
+        }
         Proposal proposal = new Proposal();
         proposal.setId(Ids.id("proposal"));
         proposal.setTripId(next.getId());
         proposal.setBaseVersion(request.getBaseVersion());
         proposal.setEvent(event);
-        proposal.setReason(reason(event, extra));
+        proposal.setReason(adjustment == null ? reason(event, original, next) : adjustment.reason());
         proposal.setChanges(rules.diffTrip(original, next));
+        if (adjustment != null) {
+            for (Change change : proposal.getChanges()) {
+                if ("replaced".equals(change.getKind())) {
+                    rules.items(next).stream().filter(item -> item.getId().equals(change.getAfterItemId()))
+                            .findFirst().ifPresent(item -> change.setReason(item.getReason()));
+                }
+            }
+        }
         proposal.setCandidate(candidate);
         proposal.setSummaryDelta(rules.summaryDelta(original, next));
         return proposal;
     }
 
-    private List<Issue> apply(Trip trip, JsonNode event) {
-        return switch (event.path("type").asText()) {
-            case "place_unavailable" -> unavailable(trip, event.path("itemId").asText(), event.path("reason").isMissingNode() || event.path("reason").isNull() ? null : event.path("reason").asText());
-            case "delayed" -> delay(trip, event.path("date").asText(), event.path("minutes").asInt(), event.hasNonNull("itemId") ? event.path("itemId").asText() : null);
-            case "budget_changed" -> {
-                if (event.has("remainingLimitFen")) {
-                    trip.getBudget().setRemainingLimitFen(event.get("remainingLimitFen").isNull() ? null : event.get("remainingLimitFen").asInt());
-                }
-                if (event.has("spentOutsidePlanFen")) {
-                    trip.getBudget().setSpentOutsidePlanFen(event.get("spentOutsidePlanFen").asInt());
-                }
-                yield List.of();
+    private void apply(Trip trip, JsonNode event, String type) {
+        switch (type) {
+            case "place_unavailable" -> {
+                TripInput.text(event, "reason", "event", false);
+                unavailable(trip, TripInput.text(event, "itemId", "event", true));
             }
-            case "weather_changed" -> weather(trip, event.path("region").asText(), event.path("date").asText());
-            default -> throw new ApiException(400, "INVALID_REQUEST", "不支持的重规划事件", false, null);
-        };
+            case "delayed" -> {
+                int minutes = TripInput.nonnegative(event.path("minutes"), "event.minutes");
+                if (minutes < 1 || minutes > 1440) {
+                    throw TripInput.invalid("event.minutes", "延误须为 1 到 1440 分钟");
+                }
+                delay(trip, TripInput.text(event, "date", "event", true), minutes,
+                        TripInput.text(event, "itemId", "event", false));
+            }
+            case "budget_changed" -> adjustBudget(trip, event);
+            default -> throw TripInput.invalid("event.type", "不支持的重规划事件");
+        }
     }
 
-    private List<Issue> unavailable(Trip trip, String itemId, String reasonText) {
+    private void unavailable(Trip trip, String itemId) {
         Located located = locate(trip, itemId);
         TripItem item = located.item();
         if (item.isLocked()) {
@@ -103,16 +120,9 @@ public class ReplanService {
             ));
         }
         located.day().getItems().remove(located.itemIndex());
-        if (located.itemIndex() < located.day().getItems().size()) {
-            TripItem following = located.day().getItems().get(located.itemIndex());
-            if (!rules.isProtected(following)) {
-                following.setIncomingLeg(located.itemIndex() > 0 || located.dayIndex() == 0 ? plans.unknownLeg(trip.getPreferences().getTransportMode()) : null);
-            }
-        }
-        return List.of();
     }
 
-    private List<Issue> delay(Trip trip, String date, int minutes, String itemId) {
+    private void delay(Trip trip, String date, int minutes, String itemId) {
         TripDay day = trip.getDays().stream().filter(candidate -> candidate.getDate().equals(date)).findFirst()
                 .orElseThrow(() -> new ApiException(400, "INVALID_REQUEST", "日期不在行程内", false, Map.of(
                         "fields", List.of(Map.of("path", "event.date", "message", "日期不在行程内"))
@@ -143,45 +153,68 @@ public class ReplanService {
                     "issues", List.of(Issue.of("PROTECTED_ITEM_CONFLICT", "当天活动都已开始或完成。", "blocking", day.getItems().stream().map(TripItem::getId).toList()))
             ));
         }
-        List<TripItem> affected = new ArrayList<>(day.getItems().subList(startIndex, day.getItems().size()));
-        List<TripItem> blocked = affected.stream().filter(rules::isProtected).toList();
-        if (!blocked.isEmpty()) {
-            throw new ApiException(422, "TRIP_CONFLICT", "顺延会改动受保护的活动", false, Map.of(
-                    "issues", List.of(Issue.of("PROTECTED_ITEM_CONFLICT", "锁定、进行中或已完成的活动不能被顺延。", "blocking", blocked.stream().map(TripItem::getId).toList()))
-            ));
+        for (int index = startIndex; index < day.getItems().size(); index++) {
+            TripItem item = day.getItems().get(index);
+            String earliest;
+            if (index == startIndex && itemId == null) {
+                earliest = Ids.plusMinutes(item.getStartsAt(), minutes);
+            } else {
+                TripItem previous = day.getItems().get(index - 1);
+                RouteLeg leg = item.getIncomingLeg();
+                int travelMinutes = leg == null || leg.getDurationMinutes() == null ? 0 : leg.getDurationMinutes();
+                int delay = index == startIndex ? minutes : 0;
+                earliest = Ids.plusMinutes(previous.getStartsAt(), previous.getStayMinutes() + travelMinutes + delay);
+            }
+            if (!OffsetDateTime.parse(earliest).isAfter(OffsetDateTime.parse(item.getStartsAt()))) {
+                break;
+            }
+            if (rules.isProtected(item)) {
+                throw new ApiException(422, "TRIP_CONFLICT", "顺延会改动受保护的活动", false, Map.of(
+                        "issues", List.of(Issue.of("PROTECTED_ITEM_CONFLICT", "锁定、进行中或已完成的活动不能被顺延。", "blocking", List.of(item.getId())))
+                ));
+            }
+            item.setStartsAt(earliest);
         }
-        for (TripItem item : affected) {
-            item.setStartsAt(Ids.plusMinutes(item.getStartsAt(), minutes));
-        }
-        return List.of();
     }
 
-    private List<Issue> weather(Trip trip, String region, String date) {
-        List<Issue> issues = new ArrayList<>();
-        for (TripDay day : trip.getDays()) {
-            if (!day.getDate().equals(date)) {
-                continue;
-            }
-            for (TripItem item : day.getItems()) {
-                PlaceView place = places.findPlace(item.getPlaceId()).orElse(null);
-                if (place == null || !region.equals(place.region())) {
-                    continue;
-                }
-                if (!"outdoor".equals(place.setting()) && !"mixed".equals(place.setting())) {
-                    continue;
-                }
-                issues.add(Issue.of("WEATHER_IMPACT", place.name() + "在 " + date + " 可能受天气影响", "warning", List.of(item.getId())));
-            }
+    private void adjustBudget(Trip trip, JsonNode event) {
+        if (event.has("remainingLimitFen")) {
+            trip.getBudget().setRemainingLimitFen(event.get("remainingLimitFen").isNull() ? null
+                    : TripInput.nonnegative(event.get("remainingLimitFen"), "event.remainingLimitFen"));
         }
-        return issues;
+        if (event.has("spentOutsidePlanFen")) {
+            trip.getBudget().setSpentOutsidePlanFen(TripInput.nonnegative(event.get("spentOutsidePlanFen"), "event.spentOutsidePlanFen"));
+        }
+        rules.recomputeBudget(trip);
+        var removable = rules.items(trip).stream().filter(item -> !rules.isProtected(item) && includedCost(trip, item) > 0)
+                .sorted(Comparator.comparingLong((TripItem item) -> includedCost(trip, item)).reversed()).toList();
+        for (TripItem item : removable) {
+            if (!overBudget(trip) || rules.items(trip).size() <= 1) {
+                break;
+            }
+            locate(trip, item.getId()).day().getItems().remove(item);
+            rules.recomputeBudget(trip);
+        }
     }
 
-    private String reason(JsonNode event, List<Issue> extra) {
+    private static boolean overBudget(Trip trip) {
+        Budget budget = trip.getBudget();
+        return (budget.getLimitFen() != null && budget.getKnownTotalFen() > budget.getLimitFen())
+                || (budget.getKnownRemainingFen() != null && budget.getKnownRemainingFen() < 0);
+    }
+
+    private static long includedCost(Trip trip, TripItem item) {
+        return item.getCosts().stream().filter(cost -> cost.getAmountFen() != null
+                        && trip.getBudget().getIncludedCategories().contains(cost.getCategory()))
+                .mapToLong(Cost::getAmountFen).sum();
+    }
+
+    private String reason(JsonNode event, Trip original, Trip next) {
         return switch (event.path("type").asText()) {
             case "place_unavailable" -> (event.path("reason").isMissingNode() || event.path("reason").isNull() ? "用户标记该次到访暂时不可用" : "原因：" + event.path("reason").asText()) + "。已保留其余活动，并标出需要重新确认的路段。";
             case "delayed" -> "已处理延误。";
-            case "budget_changed" -> "已按新的预算绝对值重新计算已知费用。";
-            case "weather_changed" -> extra.isEmpty() ? "这个区域和日期没有需要标出的户外活动。" : "已根据演示天气预报标出可能受影响的活动。确认前正式行程不会被替换。";
+            case "budget_changed" -> rules.items(original).size() == rules.items(next).size()
+                    ? "已按新的预算重新计算已知费用。" : "为满足新的预算，提议移除部分尚未开始且未锁定的活动。";
             default -> "已生成调整方案。";
         };
     }

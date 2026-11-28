@@ -21,30 +21,45 @@ public class EditService {
     private final TripRules rules;
     private final PlanService plans;
     private final ObjectMapper mapper;
+    private final TripRouting routing;
 
-    public EditService(PlaceLookup places, TripRules rules, PlanService plans, ObjectMapper mapper) {
+    public EditService(PlaceLookup places, TripRules rules, PlanService plans, ObjectMapper mapper, TripRouting routing) {
         this.places = places;
         this.rules = rules;
         this.plans = plans;
         this.mapper = mapper;
+        this.routing = routing;
     }
 
     public TripResult edit(EditBody request) {
-        if (request.getBaseVersion() != request.getTrip().getVersion()) {
-            throw new ApiException(409, "STALE_TRIP_VERSION", "行程版本已变化，请按最新行程重新编辑", true, Map.of("currentVersion", request.getTrip().getVersion()));
-        }
+        TripInput.snapshot(request.getTrip(), request.getBaseVersion());
         Trip trip = mapper.convertValue(request.getTrip(), Trip.class);
-        apply(trip, request.getOperation());
+        JsonNode operation = request.getOperation();
+        if (operation == null || !operation.isObject()) {
+            throw TripInput.invalid("operation", "请提供编辑操作");
+        }
+        String type = TripInput.text(operation, "type", "operation", true);
+        apply(trip, operation, type);
         trip.setVersion(trip.getVersion() + 1);
         trip.setUpdatedAt(Ids.now());
+        if ("set_lock".equals(type) || "set_status".equals(type)) {
+            rules.recomputeBudget(trip);
+            return plans.toResult(trip);
+        }
+        ToolRun route = routing.reconnect(request.getTrip(), trip, true);
         rules.recomputeBudget(trip);
-        return plans.toResult(trip);
+        rules.requireFeasible(trip);
+        return plans.toResult(trip, List.of(route, plans.validationRun(trip)));
     }
 
-    private void apply(Trip trip, JsonNode operation) {
-        String type = text(operation, "type");
+    private void apply(Trip trip, JsonNode operation, String type) {
         switch (type) {
-            case "set_lock" -> update(trip, text(operation, "itemId"), item -> item.setLocked(operation.path("locked").asBoolean()));
+            case "set_lock" -> {
+                if (!operation.path("locked").isBoolean()) {
+                    throw TripInput.invalid("operation.locked", "锁定状态须为布尔值");
+                }
+                update(trip, text(operation, "itemId"), item -> item.setLocked(operation.path("locked").booleanValue()));
+            }
             case "set_status" -> update(trip, text(operation, "itemId"), item -> {
                 List<String> order = List.of("planned", "in_progress", "completed");
                 String status = text(operation, "status");
@@ -74,7 +89,7 @@ public class EditService {
             throw protectedFailure(located.item().getId());
         }
         located.day().getItems().remove(located.itemIndex());
-        reconnect(trip, located.dayIndex(), located.itemIndex());
+
     }
 
     private void replace(Trip trip, String itemId, String placeId) {
@@ -84,8 +99,8 @@ public class EditService {
             throw protectedFailure(located.item().getId());
         }
         located.day().getItems().set(located.itemIndex(), plans.blankItem(place, Ids.id("item"), located.item().getStartsAt(), trip.getPartySize()));
-        reconnect(trip, located.dayIndex(), located.itemIndex());
-        reconnect(trip, located.dayIndex(), located.itemIndex() + 1);
+
+
     }
 
     private void add(Trip trip, String placeId, String targetDate, String beforeItemId) {
@@ -103,9 +118,7 @@ public class EditService {
             int index = indexOf(day, beforeItemId);
             day.getItems().add(index, item);
         }
-        int itemIndex = indexOf(day, item.getId());
-        reconnect(trip, dayIndex, itemIndex);
-        reconnect(trip, dayIndex, itemIndex + 1);
+
     }
 
     private void move(Trip trip, String itemId, String targetDate, String beforeItemId) {
@@ -126,47 +139,13 @@ public class EditService {
             throw missing(beforeItemId);
         }
         if (beforeItemId == null) {
+            located.item().setStartsAt(appendStart(trip, targetDate));
             target.getItems().add(located.item());
         } else {
-            target.getItems().add(indexOf(target, beforeItemId), located.item());
+            int before = indexOf(target, beforeItemId);
+            located.item().setStartsAt(target.getItems().get(before).getStartsAt());
+            target.getItems().add(before, located.item());
         }
-        reconnect(trip, located.dayIndex(), located.itemIndex());
-        Located next = locate(trip, itemId);
-        reconnect(trip, next.dayIndex(), next.itemIndex());
-        reconnect(trip, next.dayIndex(), next.itemIndex() + 1);
-    }
-
-    private void reconnect(Trip trip, int dayIndex, int itemIndex) {
-        if (dayIndex < 0 || dayIndex >= trip.getDays().size()) {
-            return;
-        }
-        TripDay day = trip.getDays().get(dayIndex);
-        if (itemIndex < 0 || itemIndex >= day.getItems().size()) {
-            return;
-        }
-        TripItem item = day.getItems().get(itemIndex);
-        if (rules.isProtected(item)) {
-            return;
-        }
-        TripItem previous = previous(trip, dayIndex, itemIndex);
-        if (previous == null && dayIndex > 0) {
-            item.setIncomingLeg(null);
-            return;
-        }
-        item.setIncomingLeg(plans.unknownLeg(trip.getPreferences().getTransportMode()));
-    }
-
-    private TripItem previous(Trip trip, int dayIndex, int itemIndex) {
-        if (itemIndex > 0) {
-            return trip.getDays().get(dayIndex).getItems().get(itemIndex - 1);
-        }
-        for (int index = dayIndex - 1; index >= 0; index--) {
-            List<TripItem> items = trip.getDays().get(index).getItems();
-            if (!items.isEmpty()) {
-                return items.get(items.size() - 1);
-            }
-        }
-        return null;
     }
 
     private String appendStart(Trip trip, String targetDate) {
@@ -227,12 +206,11 @@ public class EditService {
     }
 
     private String text(JsonNode node, String field) {
-        JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return TripInput.text(node, field, "operation", true);
     }
 
     private String nullable(JsonNode node, String field) {
-        return text(node, field);
+        return TripInput.text(node, field, "operation", false);
     }
 
     private record Located(int dayIndex, int itemIndex, TripDay day, TripItem item) {

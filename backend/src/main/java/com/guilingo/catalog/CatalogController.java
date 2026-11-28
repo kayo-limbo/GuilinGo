@@ -142,8 +142,20 @@ public class CatalogController {
     }
 
     private ApiSuccess<Map<String, Object>> ok(Map<String, Object> data) {
-        List<Issue> warnings = mock ? List.of(Issue.of("DEMO_DATA", "当前为演示数据", "warning", List.of())) : List.of();
+        boolean containsDemo = data.values().stream().anyMatch(CatalogController::includesDemo);
+        List<Issue> warnings = mock || containsDemo
+                ? List.of(Issue.of("DEMO_DATA", "当前结果包含演示数据", "warning", List.of())) : List.of();
         return new ApiSuccess<>(Ids.requestId(), data, warnings);
+    }
+
+    private static boolean includesDemo(Object data) {
+        if (data instanceof PlaceView place) {
+            return DemoData.hasDemoSource(place.sources());
+        }
+        if (data instanceof CultureView entry) {
+            return DemoData.hasDemoSource(entry.sources());
+        }
+        return data instanceof List<?> list && list.stream().anyMatch(CatalogController::includesDemo);
     }
 
     private <T> ApiSuccess<T> stored(T data) {

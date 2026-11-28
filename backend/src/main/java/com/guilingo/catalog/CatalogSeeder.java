@@ -1,5 +1,6 @@
 package com.guilingo.catalog;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
@@ -9,20 +10,39 @@ import org.springframework.transaction.annotation.Transactional;
 public class CatalogSeeder implements ApplicationRunner {
     private final PlaceRepository places;
     private final CultureRepository cultures;
+    private final boolean live;
 
-    public CatalogSeeder(PlaceRepository places, CultureRepository cultures) {
+    public CatalogSeeder(PlaceRepository places, CultureRepository cultures,
+                         @Value("${guilingo.data-mode:mock}") String mode) {
         this.places = places;
         this.cultures = cultures;
+        this.live = "live".equals(mode);
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
-        if (places.count() > 0) {
-            return;
+        boolean empty = places.count() == 0 && cultures.count() == 0;
+        if (live) {
+            boolean demoCatalog = places.findAll().stream().anyMatch(entity -> seedOwned(entity.getSources()))
+                    || cultures.findAll().stream().anyMatch(entity -> seedOwned(entity.getSources()));
+            if (!empty && !demoCatalog) {
+                return;
+            }
+            var seedPlaces = LiveCatalog.places().stream().filter(view -> places.findById(view.id())
+                    .map(entity -> seedOwned(entity.getSources())).orElse(true)).map(this::toPlace).toList();
+            var seedCulture = LiveCatalog.cultures().stream().filter(view -> cultures.findById(view.id())
+                    .map(entity -> seedOwned(entity.getSources())).orElse(true)).map(this::toCulture).toList();
+            places.saveAll(seedPlaces);
+            cultures.saveAll(seedCulture);
+        } else if (empty) {
+            places.saveAll(DemoData.places().stream().map(this::toPlace).toList());
+            cultures.saveAll(DemoData.cultures().stream().map(this::toCulture).toList());
         }
-        places.saveAll(DemoData.places().stream().map(this::toPlace).toList());
-        cultures.saveAll(DemoData.cultures().stream().map(this::toCulture).toList());
+    }
+
+    private static boolean seedOwned(java.util.List<SourceEmbed> sources) {
+        return sources.size() == 1 && "src_demo_catalog".equals(sources.get(0).getSourceId());
     }
 
     private PlaceEntity toPlace(PlaceView view) {

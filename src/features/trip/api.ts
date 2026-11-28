@@ -4,7 +4,7 @@ export type Point = { lng: number; lat: number };
 export type Region = "guilin_urban" | "yangshuo";
 export type Theme = "landscape" | "history" | "heritage" | "food";
 type Source = { id: string; title: string; publisher: string; url: string; checkedOn: string };
-export type Place = { id: string; name: string; region: Region; location: Point; tags: string[] };
+export type Place = { id: string; name: string; region: Region; location: Point; tags: string[]; suggestedStayMinutes?: number };
 export type Issue = { code: string; message: string; severity: "blocking" | "pending" | "warning"; itemIds: string[] };
 export type Item = {
   id: string; placeId: string; startsAt: string; stayMinutes: number;
@@ -46,11 +46,15 @@ type Plan = { outcome: "planned"; result: TripResult } | { outcome: "clarificati
 export type Operation =
   | { type: "set_lock"; itemId: string; locked: boolean }
   | { type: "remove"; itemId: string }
+  | { type: "replace"; itemId: string; placeId: string }
+  | { type: "move"; itemId: string; targetDate: string; beforeItemId: string | null }
+  | { type: "set_status"; itemId: string; status: "in_progress" | "completed" }
   | { type: "add"; placeId: string; targetDate: string; beforeItemId: null };
 export type Event =
   | { type: "place_unavailable"; itemId: string }
   | { type: "weather_changed"; region: Region; date: string }
-  | { type: "delayed"; date: string; minutes: number };
+  | { type: "delayed"; date: string; minutes: number }
+  | { type: "budget_changed"; remainingLimitFen: number };
 export type Proposal = {
   id: string; tripId: string; baseVersion: number; event: Event; reason: string;
   changes: { kind: string; beforeItemId: string | null; afterItemId: string | null; reason: string }[];
@@ -169,6 +173,9 @@ export const cultureEntry = (entryId: string) => request<{ entry: CultureEntry; 
 export function editTrip(result: TripResult, operation: Operation): Promise<Success<TripResult>> {
   const { trip } = result;
   if (liveMode) return request("trips/edit", { trip, baseVersion: trip.version, operation });
+  if (operation.type === "replace" || operation.type === "move" || operation.type === "set_status") {
+    return Promise.reject(new ApiError("此操作需要连接后端。"));
+  }
   const candidate = structuredClone(result);
   if (operation.type === "add") {
     const day = candidate.trip.days.find(day => day.date === operation.targetDate);
@@ -219,6 +226,7 @@ export function editTrip(result: TripResult, operation: Operation): Promise<Succ
 export async function replanTrip(result: TripResult, event: Event): Promise<Success<Proposal>> {
   const { trip } = result;
   if (liveMode) return request("trips/replan", { trip, baseVersion: trip.version, event });
+  if (event.type === "budget_changed") throw new ApiError("预算调整需要连接后端。");
   const candidate = structuredClone(result);
   const items = candidate.trip.days.flatMap(day => day.items);
   const affectedDay = event.type !== "place_unavailable" ? candidate.trip.days.find(day => day.date === event.date) : undefined;

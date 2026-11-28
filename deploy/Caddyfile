@@ -1,0 +1,4 @@
+{$GUILINGO_SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy frontend:3000
+}

@@ -1,0 +1,8 @@
+.git
+.idea
+.env*
+.next
+node_modules
+backend/target
+output
+.playwright-cli
