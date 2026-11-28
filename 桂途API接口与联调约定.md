@@ -15,7 +15,7 @@
 
 页面不自行加总预算，不自行生成提案差异，不把模型原文解析成地图或费用。这些都读服务端结果。
 
-首版页面和 API 同源。前端请求使用相对路径，例如 `/api/v1/places`。地图 Web 服务 Key、安全凭据和模型 Key 只在服务端，前端只配置高德浏览器 Key。
+后端是独立的 Spring Boot 服务，默认地址 `http://localhost:8080`。路径仍是 `/api/v1`，例如 `http://localhost:8080/api/v1/places`。前端本地开发时向这个地址发请求。地图 Web 服务 Key、安全凭据和模型 Key 只在服务端，前端只配置高德浏览器 Key。
 
 ## 2. 统一格式
 
@@ -84,6 +84,12 @@ HTTP 状态码为 `200`。
 | 400 | `INVALID_REQUEST` | false | `{ "fields": [{ "path", "message" }] }` | 标出字段，保留用户输入 |
 | 404 | `PLACE_NOT_FOUND` | false | `{ "placeId": string }` | 提示地点不可用，回到列表 |
 | 404 | `CULTURE_ENTRY_NOT_FOUND` | false | `{ "entryId": string }` | 提示条目不可用，回到列表 |
+| 404 | `TRIP_NOT_FOUND` | false | `{ "tripId": string }` | 提示这份保存的行程不存在 |
+| 401 | `INVALID_CREDENTIALS` | false | 无 | 提示用户名或密码不正确，保留输入 |
+| 401 | `UNAUTHORIZED` | false | 无 | 打开登录。本地没有令牌，或令牌已失效 |
+| 409 | `USERNAME_TAKEN` | false | `{ "fields": [{ "path", "message" }] }` | 标出用户名，请换一个 |
+| 409 | `TRIP_EXISTS` | false | `{ "tripId": string }` | 这份行程已经保存过，改用更新 |
+| 409 | `PLACE_IN_USE` | false | `{ "placeId": string, "entryIds": string[] }` | 先处理引用它的文化条目 |
 | 409 | `STALE_TRIP_VERSION` | true | `{ "currentVersion": number }` | 以本地最新行程为准，请用户重新操作 |
 | 422 | `TRIP_CONFLICT` | false | `{ "issues": Issue[] }` | 展示冲突，允许改限制、事件或锁定状态 |
 | 429 | `RATE_LIMITED` | true | 无 | 有 `Retry-After`（秒）时提示等待时间 |
@@ -905,6 +911,150 @@ HTTP 状态码为 `200`。
 
 这里的 `trip` 使用第 4.5 节样例里的 `result.trip`。
 
+### 4.8 登录与注册
+
+账号和行程分开。行程生成、编辑、重规划、地点和文化查询以及天气刷新无需登录。保存个人行程需要登录，地点和文化的目录写入还需要维护权限。
+
+登录成功的响应不带 `DEMO_DATA`。密码只在请求里出现，响应里没有密码。用户名会转成小写保存，`Siqi` 和 `siqi` 是同一个账号。
+
+请求头在登录之后带 `Authorization: Bearer <token>`。令牌有效期 7 天。
+
+`POST /api/v1/auth/register` 和 `POST /api/v1/auth/login` 的请求体相同：
+
+```json
+{
+  "username": "siqi",
+  "password": "secret-pass"
+}
+```
+
+用户名是 2 到 20 位字母、数字或下划线。密码是 8 到 64 位。字段不合法时返回 `400 INVALID_REQUEST`。
+
+注册和登录成功时 `data` 为：
+
+```json
+{
+  "token": "一次展示的登录令牌",
+  "user": {
+    "id": "user_demo",
+    "username": "siqi",
+    "createdAt": "2026-11-27T23:00:00+08:00"
+  }
+}
+```
+
+用户名已存在时，注册返回 `409 USERNAME_TAKEN`。登录时用户名不存在或密码错误，都返回 `401 INVALID_CREDENTIALS`，文案同为「用户名或密码不正确」。
+
+`GET /api/v1/auth/me` 没有请求体。成功时 `data` 为 `{ "user": { "id", "username", "createdAt" } }`。没有令牌或令牌失效时返回 `401 UNAUTHORIZED`。
+
+`POST /api/v1/auth/logout` 没有请求体，请求头带当前令牌。成功时 `data` 为 `{ "loggedOut": true }`。之后这个令牌不能再访问 `me`。
+
+`PATCH /api/v1/auth/me` 修改密码。请求体：
+
+```json
+{
+  "currentPassword": "secret-pass",
+  "password": "new-secret"
+}
+```
+
+当前密码不对时返回 `401 INVALID_CREDENTIALS`。成功时 `data` 为 `{ "user": { "id", "username", "createdAt" } }`，原来的令牌继续有效。
+
+`DELETE /api/v1/auth/me` 删除账号。请求体为 `{ "password": "当前密码" }`。密码不对时同样是 `401 INVALID_CREDENTIALS`。成功时删除该用户、全部登录令牌，以及该用户保存的行程，`data` 为 `{ "deleted": true }`。
+
+### 4.9 地点、文化和已保存行程的增删改
+
+`GET /api/v1/places`、`GET /api/v1/culture`、行程生成、编辑、重规划和天气刷新仍然不检查登录。共享目录写入要带 `Authorization: Bearer <token>`，并要求账号具有目录维护权限。匿名或令牌失效时返回 `401 UNAUTHORIZED`，普通登录账号返回 `403 CATALOG_WRITE_FORBIDDEN`。写入成功的响应不带 `DEMO_DATA`。
+
+地点：
+
+| 操作 | 方法 | 路径 |
+| --- | --- | --- |
+| 查看一条 | GET | `/api/v1/places/{placeId}` |
+| 新增 | POST | `/api/v1/places` |
+| 整条替换 | PUT | `/api/v1/places/{placeId}` |
+| 删除 | DELETE | `/api/v1/places/{placeId}` |
+
+查看成功时 `data` 为 `{ "place": Place }`。不存在时 `404 PLACE_NOT_FOUND`。新增由服务端分配 `id`。替换不改变 `id`。删除成功时 `data` 为 `{ "deleted": true }`。若仍有文化条目的 `placeIds` 指向它，返回 `409 PLACE_IN_USE`，不删除。
+
+新增和替换的请求体：
+
+```json
+{
+  "name": "东西巷",
+  "region": "guilin_urban",
+  "location": { "lng": 110.2964, "lat": 25.2789 },
+  "tags": ["历史文化", "街区"],
+  "setting": "outdoor",
+  "suggestedStayMinutes": 60,
+  "estimatedFeePerPersonFen": 0,
+  "sources": [
+    {
+      "title": "来源标题",
+      "publisher": "发布方",
+      "url": "https://example.com",
+      "checkedOn": "2026-11-27"
+    }
+  ]
+}
+```
+
+`region` 只能是 `guilin_urban` 或 `yangshuo`。`setting` 只能是 `indoor`、`outdoor`、`mixed`、`unknown`。费用省略或为 `null` 表示未知，`0` 表示已知免费。`sources` 可省略。成功时 `data` 为 `{ "place": Place }`。
+
+文化：
+
+| 操作 | 方法 | 路径 |
+| --- | --- | --- |
+| 新增 | POST | `/api/v1/culture` |
+| 整条替换 | PUT | `/api/v1/culture/{entryId}` |
+| 删除 | DELETE | `/api/v1/culture/{entryId}` |
+
+```json
+{
+  "theme": "history",
+  "title": "标题",
+  "summary": "简介",
+  "story": "故事",
+  "experience": "体验建议",
+  "placeIds": ["place_jingjiang"],
+  "checkedOn": "2026-11-27",
+  "sources": []
+}
+```
+
+`theme` 只能是 `landscape`、`history`、`heritage`、`food`。`placeIds` 里的地点必须已经存在，否则 `400 INVALID_REQUEST`。`image` 仍由服务端返回 `null`。成功时 `data` 为 `{ "entry": CultureEntry, "places": Place[] }`。删除成功时 `data` 为 `{ "deleted": true }`。
+
+已保存行程。`plan`、`edit`、`replan` 仍然不把行程写入数据库。登录之后可以另外存一份快照：
+
+| 操作 | 方法 | 路径 |
+| --- | --- | --- |
+| 新增 | POST | `/api/v1/trips` |
+| 列出我的 | GET | `/api/v1/trips` |
+| 读取完整行程 | GET | `/api/v1/trips/{tripId}` |
+| 替换 | PUT | `/api/v1/trips/{tripId}` |
+| 删除 | DELETE | `/api/v1/trips/{tripId}` |
+
+新增和替换的请求体就是一个 `Trip`。`id` 可省略，省略时由服务端分配。同一用户下 `id` 已存在时，新增返回 `409 TRIP_EXISTS`。列表成功时 `data` 为：
+
+```json
+{
+  "trips": [
+    {
+      "id": "trip_demo_01",
+      "version": 1,
+      "startDate": "2026-12-05",
+      "endDate": "2026-12-06",
+      "partySize": 2,
+      "updatedAt": "2026-11-28T00:20:00+08:00"
+    }
+  ]
+}
+```
+
+没有记录时 `trips` 为 `[]`。读取成功时 `data` 为 `{ "trip": Trip }`。不是当前用户的，或没有这条记录，都返回 `404 TRIP_NOT_FOUND`。替换时请求体里的 `version` 必须等于已保存的版本，成功后服务端把 `version` 加 1。不一致时返回 `409 STALE_TRIP_VERSION`，`details.currentVersion` 是数据库里的版本。删除成功时 `data` 为 `{ "deleted": true }`。
+
+天气只按日期查询，不落库，所以没有天气的增删改。需要新预报时仍调用 `POST /api/v1/weather/refresh`。
+
 ## 5. 前端怎么接
 
 ### 5.1 建议的客户端
@@ -950,7 +1100,7 @@ type ApiFailure = {
 
 ### 5.2 本地保存
 
-浏览器保存当前行程，服务端不保存。
+浏览器保存当前正在编辑的行程。`POST /api/v1/trips` 是登录后的另一份存档，不代替浏览器里的工作台。生成、编辑、重规划不检查登录，也不读取这份存档。
 
 - 数据库名 `guilingo`，对象仓库 `workspace`，主键 `current`。
 - 记录形状为 `{ schemaVersion: 1, prompt: string, preferences: TripPreferences | null, result: TripResult | null }`。
