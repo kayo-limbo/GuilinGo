@@ -7,3 +7,9 @@ next-env.d.ts
 !.env.example
 output/playwright/
 .playwright-cli/
+backend/target/
+data/*.sqlite
+data/*.sqlite-*
+*.log
+.idea/
+.DS_Store
