@@ -72,9 +72,14 @@ export class ApiError extends Error {
   constructor(message: string, readonly requestId?: string, readonly issues?: Issue[]) { super(message); }
 }
 
-async function request<T>(path: string, body?: unknown): Promise<Success<T>> {
-  const response = await fetch(`/api/v1/${path}`, body === undefined ? undefined : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+async function request<T>(path: string, body?: unknown, token?: string | null, method?: "GET" | "POST"): Promise<Success<T>> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`/api/v1/${path}`, {
+    method: method ?? (body === undefined ? "GET" : "POST"),
+    headers: Object.keys(headers).length ? headers : undefined,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload: Success<T> | Failure | null = await response.json().catch(() => null);
   if (payload && "error" in payload) throw new ApiError(payload.error.message, payload.requestId, payload.error.details?.issues);
@@ -82,6 +87,61 @@ async function request<T>(path: string, body?: unknown): Promise<Success<T>> {
     throw new ApiError("后端暂不可用，请稍后重试。");
   }
   return payload;
+}
+
+export type Account = { id: string; username: string; createdAt: string };
+type AuthSession = { token: string; user: Account };
+const sessionKey = "guilingo.session";
+
+export function readSession(): AuthSession | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const value = JSON.parse(localStorage.getItem(sessionKey) ?? "null") as AuthSession | null;
+    if (value && typeof value.token === "string" && typeof value.user?.username === "string") return value;
+  } catch { /* 本地记录损坏时按未登录处理。 */ }
+  return null;
+}
+
+function writeSession(session: AuthSession | null) {
+  if (session) localStorage.setItem(sessionKey, JSON.stringify(session));
+  else localStorage.removeItem(sessionKey);
+}
+
+function requireLive() {
+  if (!liveMode) throw new ApiError("登录需要连接后端。");
+}
+
+export async function registerAccount(username: string, password: string) {
+  requireLive();
+  const { data } = await request<AuthSession>("auth/register", { username, password });
+  writeSession(data);
+  return data.user;
+}
+
+export async function loginAccount(username: string, password: string) {
+  requireLive();
+  const { data } = await request<AuthSession>("auth/login", { username, password });
+  writeSession(data);
+  return data.user;
+}
+
+export async function restoreAccount() {
+  const session = readSession();
+  if (!session || !liveMode) return null;
+  try {
+    const { data } = await request<{ user: Account }>("auth/me", undefined, session.token);
+    writeSession({ token: session.token, user: data.user });
+    return data.user;
+  } catch {
+    writeSession(null);
+    return null;
+  }
+}
+
+export async function logoutAccount() {
+  const session = readSession();
+  if (session && liveMode) await request("auth/logout", undefined, session.token, "POST").catch(() => undefined);
+  writeSession(null);
 }
 
 function demo<T>(data: T): Success<T> {
