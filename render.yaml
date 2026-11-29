@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: guilingo-demo
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/Dockerfile.render
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: MYSQL_URL
+        sync: false
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: AMAP_WEB_SERVICE_KEY
+        sync: false
+      - key: GUILINGO_DATA_MODE
+        value: live
+      - key: GUILINGO_AGENT_MODE
+        value: deepseek
+      - key: GUILINGO_PLAN_REQUESTS_PER_MINUTE
+        value: "20"

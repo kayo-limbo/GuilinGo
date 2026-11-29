@@ -8,7 +8,7 @@ export type Place = { id: string; name: string; region: Region; location: Point;
 export type Issue = { code: string; message: string; severity: "blocking" | "pending" | "warning"; itemIds: string[] };
 export type Item = {
   id: string; placeId: string; startsAt: string; stayMinutes: number;
-  incomingLeg: { durationMinutes: number | null; path: Point[]; status: string } | null;
+  incomingLeg: { durationMinutes: number | null; path: Point[]; status: string; source?: string | null } | null;
   costs: { category: string; amountFen: number | null }[];
   opening: { status: string; source: string | null; fetchedAt: string | null };
   status: "planned" | "in_progress" | "completed"; locked: boolean;

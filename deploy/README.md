@@ -16,6 +16,19 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 
 浏览器通过同源 `/api/v1` 访问后端。本地默认站点是 `http://localhost`。工作台使用路线示意底图和后端返回的真实轨迹。
 
+## Render 新加坡 + TiDB Cloud Starter
+
+此方案用一个 Render Free Docker Web Service 运行前后端。数据库使用 TiDB 的 MySQL 兼容模式，原有 Docker Compose 仍可用于自托管 MySQL 8.0。
+
+1. 在 TiDB Cloud 创建新加坡的 **Starter / MySQL Compatible** 实例，消费上限设为 0，创建空库 `guilingo`。
+2. 在 Render 导入本仓库的 [Blueprint](../render.yaml)，确认服务方案为 **Free**。填写 TiDB 控制台提供的主机、端口和完整用户名，并配置五个环境变量。
+   - `MYSQL_URL` 使用 `jdbc:mysql://<TiDB 主机>:<端口>/guilingo?sslMode=VERIFY_IDENTITY&connectionTimeZone=Asia/Shanghai`。
+   - `MYSQL_USER`、`MYSQL_PASSWORD` 使用 TiDB 连接信息。初始化用户需要在目标库建表。
+   - `DEEPSEEK_API_KEY`、`AMAP_WEB_SERVICE_KEY` 使用已有 API Key。把所有这些值填在 Render 控制台。
+3. 首次构建后，从 Render 提供的 HTTPS 地址打开首页，确认 `/api/v1/health` 状态为 `ready`。完成注册、登录、保存行程和重启后的回读测试，再用预报范围内的日期验证真实 DeepSeek、高德天气和路线。
+
+Render Free 限制为 512 MB。检查服务日志是否出现内存终止，并用实际规划请求验证两个进程可同时运行。TiDB 的数据库账号和已有 MySQL 存档需要按需另行迁移。
+
 ## 发布验收
 
 - 访问 `/api/v1/health`，应返回 `data.status=ready`，并检查 `/api/v1/places`、`/api/v1/culture` 有正式来源。

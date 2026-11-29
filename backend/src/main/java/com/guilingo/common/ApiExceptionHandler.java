@@ -1,5 +1,7 @@
 package com.guilingo.common;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -11,11 +13,18 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiFailure> handleApi(ApiException exception) {
+        String requestId = Ids.requestId();
+        if (exception.status() >= 500) {
+            Map<String, Object> details = exception.details();
+            log.warn("requestId={} status={} code={} tool={} reason={}", requestId, exception.status(), exception.code(),
+                    details == null ? null : details.get("tool"), details == null ? null : details.get("reason"));
+        }
         return ResponseEntity.status(exception.status()).body(new ApiFailure(
-                Ids.requestId(),
+                requestId,
                 new ApiFailure.ApiError(exception.code(), exception.getMessage(), exception.retryable(), exception.details())
         ));
     }

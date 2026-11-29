@@ -19,6 +19,16 @@ const interests = ["山水风光", "历史人文", "非遗体验", "地道美食
 const changeNames: Record<string, string> = { kept: "保留", updated: "调整", replaced: "替换", added: "新增", removed: "移除" };
 const yuan = (fen: number) => `${fen < 0 ? "−" : ""}¥${(Math.abs(fen) / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
 const dateLabel = (date: string) => `${Number(date.slice(5, 7))} 月 ${Number(date.slice(8, 10))} 日`;
+const guilinDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+
+function forecastDateNotice(date: string) {
+  const today = guilinDate.format(new Date());
+  if (date < today) return "该出行日期已过去，高德天气预报接口仅提供今天和未来 3 天的预报。";
+  const forecastStart = new Date(`${date}T00:00:00Z`);
+  forecastStart.setUTCDate(forecastStart.getUTCDate() - 3);
+  const firstDay = forecastStart.toISOString().slice(0, 10);
+  return firstDay > today ? `高德只提供今天和未来 3 天的预报，请于 ${dateLabel(firstDay)}起查看。` : null;
+}
 
 function currentView(): View {
   return location.hash === "#workspace" ? "workspace" : location.hash === "#culture" ? "culture" : "home";
@@ -74,6 +84,8 @@ export default function GuilinGo() {
   const region = currentPlace?.region ?? result?.places.find(place => place.id === result.trip.origin.placeId)?.region ?? "guilin_urban";
   const report = weather?.date === day?.date && weather?.region === region
     ? weather : result?.weather.find(report => report.date === day?.date && report.region === region);
+  const forecastNotice = day && liveMode && !workspace?.demo ? forecastDateNotice(day.date) : null;
+  const condition = forecastNotice ? null : report?.condition;
   const budget = result?.trip.budget;
   const visibleEntries = entries.filter(entry => theme === "all" || theme === entry.theme);
 
@@ -203,13 +215,20 @@ export default function GuilinGo() {
   }
 
   async function updateWeather() {
-    if (!result || !day || pending) return;
+    if (!result || !day || pending || forecastNotice) return;
     setPending("weather");
     setNotice(null);
     try {
       const response = await refreshWeather(result, region, day.date);
-      setWeather(response.data.weather[0] ?? null);
-      if (!response.data.weather[0]?.condition) setNotice({ text: "该日期暂无可用预报。", id: response.requestId });
+      const refreshed = response.data.weather[0];
+      if (refreshed?.condition) {
+        setWeather(refreshed);
+      } else {
+        setNotice({
+          text: `${dateLabel(day.date)}的天气暂时刷新失败。${condition ? "天气卡仍显示上次查询结果。" : "请稍后重试。"}`,
+          id: response.requestId,
+        });
+      }
     } catch (error) { await handleError(error); }
     finally { setPending(null); }
   }
@@ -376,13 +395,14 @@ export default function GuilinGo() {
           {budget && <div className="budget"><Coins size={20} /><div><strong>费用估算　{yuan(budget.knownTotalFen)}</strong>
             <small>{budget.hasUnknownCosts ? "另有费用待确认 · " : ""}不含住宿及往返大交通</small></div></div>}
         </aside>
-        <TripMap stops={stops} result={result} selected={current?.id ?? ""} onSelect={id => selectStop(id, true)} />
+        <TripMap stops={stops} result={result} selected={current?.id ?? ""} onSelect={id => selectStop(id, true)}
+          enableAmap={liveMode && !workspace.demo} />
         <aside className="workspace-aside" aria-label="天气和行程调整">
           <section className="panel weather-panel"><CloudSun size={35} strokeWidth={1.5} /><div>
-            <h2>{region === "yangshuo" ? "阳朔天气" : "桂林天气"} <small>（出行期间）</small></h2>
-            <strong>{report?.condition?.tempMinC != null && report.condition.tempMaxC != null ? `${report.condition.tempMinC}°C ~ ${report.condition.tempMaxC}°C` : "预报待确认"}</strong>
-            <p>{report?.condition?.text ?? "未获取到当天预报"}</p>
-          </div><button type="button" className="icon-button" aria-label="刷新天气" disabled={!!pending} onClick={() => void updateWeather()}><RefreshCw size={17} /></button></section>
+            <h2>{region === "yangshuo" ? "阳朔天气" : "桂林天气"} {day && <small>{dateLabel(day.date)}</small>}</h2>
+            {condition?.tempMinC != null && condition.tempMaxC != null && <strong>{`${condition.tempMinC}°C ~ ${condition.tempMaxC}°C`}</strong>}
+            <p>{condition?.text ?? forecastNotice ?? "暂未获取到当天预报，可刷新重试。"}{condition && report?.source && <small className="weather-source">来源：{report.source}</small>}</p>
+          </div><button type="button" className="icon-button" aria-label="刷新天气" disabled={!!pending || !!forecastNotice} onClick={() => void updateWeather()}><RefreshCw size={17} /></button></section>
 
           <section className="panel adjust" id="adjustments">
             <h2>调整提案</h2>

@@ -47,7 +47,7 @@ class DeepSeek {
     JsonNode complete(String instructions, Object input, List<Object> tools,
                       BiFunction<String, JsonNode, Object> invoke, long deadline) {
         if (!configured()) {
-            throw unavailable();
+            throw failure(503, "NOT_CONFIGURED", "规划模型尚未配置，请联系管理员", false);
         }
         var messages = mapper.createArrayNode();
         messages.addObject().put("role", "system").put("content", instructions);
@@ -117,30 +117,59 @@ class DeepSeek {
     }
 
     static ApiException unavailable() {
-        return new ApiException(503, "UPSTREAM_UNAVAILABLE", "规划模型暂不可用", true, Map.of("tool", "deepseek"));
+        return failure(503, "INVALID_MODEL_RESPONSE", "规划模型暂未返回可用结果，请重试", true);
+    }
+
+    private static ApiException failure(int status, String reason, String message, boolean retryable) {
+        String code = status == 504 ? "REQUEST_TIMEOUT" : "UPSTREAM_UNAVAILABLE";
+        return new ApiException(status, code, message, retryable, Map.of("tool", "deepseek", "reason", reason));
     }
 
     private JsonNode send(JsonNode payload, long deadline) {
+        String body = encode(payload);
+        var response = sendRequest(body, deadline);
+        int status = response.statusCode();
+        if ((status == 502 || status == 503 || status == 504)
+                && requireTime(deadline).compareTo(Duration.ofSeconds(2)) >= 0) {
+            response = sendRequest(body, deadline);
+            status = response.statusCode();
+        }
+        switch (status) {
+            case 200 -> {
+                try {
+                    JsonNode result = mapper.readTree(response.body());
+                    if (result != null && result.isObject()) {
+                        return result;
+                    }
+                } catch (JsonProcessingException error) {
+                    throw unavailable();
+                }
+                throw unavailable();
+            }
+            case 401 -> throw failure(503, "HTTP_401", "规划模型鉴权失败，请联系管理员检查 DeepSeek 配置", false);
+            case 402 -> throw failure(503, "HTTP_402", "规划模型余额不足，请联系管理员", false);
+            case 429 -> throw failure(503, "HTTP_429", "规划模型请求过多，请稍后重试", true);
+            default -> throw failure(503, "HTTP_" + status, "规划模型暂不可用，请稍后重试", true);
+        }
+    }
+
+    private HttpResponse<String> sendRequest(String body, long deadline) {
         Duration remaining = requireTime(deadline);
         var request = HttpRequest.newBuilder(endpoint)
                 .timeout(remaining.compareTo(Duration.ofSeconds(15)) < 0 ? remaining : Duration.ofSeconds(15))
                 .header("Authorization", "Bearer " + key)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(encode(payload)))
+                .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         try {
-            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
-                throw unavailable();
-            }
-            return mapper.readTree(response.body());
+            return http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (HttpTimeoutException timeout) {
-            throw new ApiException(504, "REQUEST_TIMEOUT", "规划模型响应超时，请稍后重试", true, null);
+            throw failure(504, "HTTP_TIMEOUT", "规划模型响应超时，请稍后重试", true);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw unavailable();
+            throw failure(503, "INTERRUPTED", "规划请求已中断，请重试", true);
         } catch (IOException error) {
-            throw unavailable();
+            throw failure(503, "CONNECTION_ERROR", "暂时无法连接规划模型，请稍后重试", true);
         }
     }
 

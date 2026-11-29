@@ -8,13 +8,45 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class DeepSeekTest {
+    @Test
+    void retriesTransientProviderFailureOnce() throws Exception {
+        var mapper = new ObjectMapper();
+        var attempts = new AtomicInteger();
+        var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/chat/completions", exchange -> {
+            try (exchange) {
+                if (attempts.incrementAndGet() == 1) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
+                byte[] body = """
+                        {"choices":[{"finish_reason":"stop","message":{"content":"{\\"visits\\":[]}"}}]}
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        http.start();
+        try {
+            var client = new DeepSeek(mapper, "fake-key", "test-model", "http://127.0.0.1:" + http.getAddress().getPort());
+            var output = client.complete("返回 JSON", Map.of("prompt", "象鼻山"), List.of(),
+                    (tool, args) -> { throw new AssertionError("Unexpected tool call"); },
+                    System.nanoTime() + Duration.ofSeconds(10).toNanos());
+            assertEquals(2, attempts.get());
+            assertEquals(mapper.createArrayNode(), output.path("visits"));
+        } finally {
+            http.stop(0);
+        }
+    }
+
     @Test
     void forwardsToolCallResultUsingTheMatchingId() throws Exception {
         var mapper = new ObjectMapper();
