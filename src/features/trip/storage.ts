@@ -12,8 +12,12 @@ export class StaleWorkspace extends Error {}
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open("guilingo", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("workspace");
+    const request = indexedDB.open("guilingo");
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("workspace")) {
+        request.result.createObjectStore("workspace");
+      }
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error("浏览器存储暂不可用。"));

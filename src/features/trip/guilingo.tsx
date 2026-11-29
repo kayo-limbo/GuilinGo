@@ -1,18 +1,19 @@
 "use client";
 
-import { CalendarDays, ChevronDown, ChevronRight, CloudSun, Coins, Flag, Landmark, Lock, MapPin, MapPinned, Mountain, RefreshCw, Route, SquarePen, Trash2, Unlock, Users } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronRight, CloudSun, Coins, Flag, Landmark, Lock, MapPin, MapPinned, Mountain, RefreshCw, Route, SquarePen, Trash2, Unlock, UserRound, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError, categories, culture, cultureEntry, editTrip, liveMode, placePhotos, places,
-  planTrip, refreshWeather, replanTrip,
-  type CultureEntry, type Event, type Operation, type Place, type Proposal, type Question, type Theme, type TripResult, type Weather,
+  planTrip, refreshWeather, replanTrip, restoreAccount,
+  type Account, type CultureEntry, type Event, type Operation, type Place, type Proposal, type Question, type Theme, type TripResult, type Weather,
 } from "./api";
+import { AccountPanel } from "./account";
 import { StaleWorkspace, loadWorkspace, storeWorkspace, type Workspace } from "./storage";
 import { TripMap, type NumberedStop } from "./trip-map";
 import { HomePreview } from "./home-preview";
 import { ActivityEditor } from "./activity-editor";
 
-type View = "home" | "workspace" | "culture";
+type View = "home" | "workspace" | "culture" | "account";
 type Notice = { text: string; id?: string };
 const demoPrompt = "两个人从桂林站出发，玩两天，想看山水、逛古城。";
 const interests = ["山水风光", "历史人文", "非遗体验", "地道美食", "轻松休闲"];
@@ -31,7 +32,10 @@ function forecastDateNotice(date: string) {
 }
 
 function currentView(): View {
-  return location.hash === "#workspace" ? "workspace" : location.hash === "#culture" ? "culture" : "home";
+  if (location.hash === "#workspace") return "workspace";
+  if (location.hash === "#culture") return "culture";
+  if (location.hash === "#account") return "account";
+  return "home";
 }
 
 function Brand() {
@@ -42,6 +46,7 @@ function Brand() {
 
 export default function GuilinGo() {
   const [view, setView] = useState<View>("home");
+  const [account, setAccount] = useState<Account | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [ready, setReady] = useState(false);
   const [prompt, setPrompt] = useState("");
@@ -107,6 +112,7 @@ export default function GuilinGo() {
       .finally(() => { if (active) setReady(true); });
     syncView();
     void syncWorkspace(true);
+    void restoreAccount().then(user => { if (active) setAccount(user); });
     window.addEventListener("hashchange", syncView);
     if (typeof BroadcastChannel !== "undefined") {
       channel.current = new BroadcastChannel("guilingo-workspace");
@@ -303,11 +309,15 @@ export default function GuilinGo() {
         <a href="#home" aria-current={view === "home" ? "page" : undefined}><CalendarDays size={19} /> 行程规划</a>
         <a href="#culture" aria-current={view === "culture" ? "page" : undefined}><Landmark size={19} /> 文化探索</a>
       </nav>}
-      {view === "workspace" && result ? <div className="header-actions">
-        <button type="button" onClick={() => { setShowControls(true); document.getElementById("adjustments")?.scrollIntoView({ block: "nearest" }); }}><SquarePen size={17} /> 调整行程</button>
-        <button type="button" className="desktop-map-action" onClick={() => { setShowMap(true); requestAnimationFrame(() => document.getElementById("trip-map")?.scrollIntoView({ block: "nearest" })); }}><MapPin size={17} /> 查看地图</button>
-        <a href="#culture"><Landmark size={17} /> 文化探索</a>
-      </div> : result && <a className="resume-link" href="#workspace"><MapPinned size={17} /> 我的行程</a>}
+      <div className="header-actions">
+        {view === "workspace" && result && <>
+          <button type="button" onClick={() => { setShowControls(true); document.getElementById("adjustments")?.scrollIntoView({ block: "nearest" }); }}><SquarePen size={17} /> 调整行程</button>
+          <button type="button" className="desktop-map-action" onClick={() => { setShowMap(true); requestAnimationFrame(() => document.getElementById("trip-map")?.scrollIntoView({ block: "nearest" })); }}><MapPin size={17} /> 查看地图</button>
+          <a href="#culture"><Landmark size={17} /> 文化探索</a>
+        </>}
+        {view !== "workspace" && result && <a href="#workspace"><MapPinned size={17} /> 我的行程</a>}
+        <button type="button" onClick={() => openView("account")} aria-current={view === "account" ? "page" : undefined}><UserRound size={17} /> {account ? account.username : "登录"}</button>
+      </div>
     </header>
 
     {loadFailed && <div className="feedback" role="alert">浏览器中的行程记录无法读取。
@@ -438,6 +448,8 @@ export default function GuilinGo() {
             <ul>{result.toolRuns.map((tool, index) => <li key={`${tool.tool}-${index}`}>{tool.message}</li>)}</ul></details>}
         </aside>
       </main>)}
+
+    {view === "account" && <AccountPanel user={account} onChange={setAccount} onSuccess={() => openView("home")} />}
 
     {view === "culture" && <main className="culture">
       <div className="culture-heading"><h1>桂林文化探索</h1>{cultureDemo && <span className="demo-badge">演示数据</span>}</div>
